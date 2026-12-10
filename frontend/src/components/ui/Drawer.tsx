@@ -34,21 +34,21 @@ export function Drawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end items-end md:items-stretch bg-slate-950/45 dark:bg-black/65 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex justify-end items-end md:items-stretch bg-[#1C1E1D]/35 dark:bg-black/60"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
       role="dialog"
       aria-modal="true"
     >
-      <div className="animate-panelIn w-full md:w-[420px] max-w-full h-[85dvh] md:h-full bg-white dark:bg-aegis-navySurface border-t md:border-t-0 md:border-l border-slate-200 dark:border-aegis-navyBorder rounded-t-xl md:rounded-none shadow-2xl flex flex-col overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-aegis-navyBorder flex items-center justify-between gap-3 flex-shrink-0">
+      <div className="animate-panelIn w-full md:w-[440px] max-w-full h-[86dvh] md:h-full bg-ivory dark:bg-pine-surface border-t md:border-t-0 md:border-l border-stoneBorder dark:border-pine-border rounded-t-xl md:rounded-none shadow-xl flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 bg-white dark:bg-pine-surface border-b border-stoneBorder dark:border-pine-border flex items-center justify-between gap-3 flex-shrink-0">
           <div className="min-w-0">
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <h2 className="font-serif text-[17px] font-medium text-charcoal dark:text-[#F3F2EE] truncate">
               {title}
             </h2>
             {subtitle && (
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+              <p className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] truncate">
                 {subtitle}
               </p>
             )}
@@ -57,12 +57,12 @@ export function Drawer({
             type="button"
             onClick={onClose}
             aria-label="Close panel"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-charcoal-subtle hover:text-charcoal dark:hover:text-[#F3F2EE] hover:bg-stoneWarm dark:hover:bg-pine-elevated transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="flex-1 overflow-y-auto p-4 pb-safe">{children}</div>
+        <div className="flex-1 overflow-y-auto p-4 sm:p-5 pb-safe">{children}</div>
       </div>
     </div>
   )

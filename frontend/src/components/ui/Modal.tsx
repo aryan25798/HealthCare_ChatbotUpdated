@@ -43,7 +43,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/50 dark:bg-black/70 backdrop-blur-[2px]"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#1C1E1D]/40 dark:bg-black/65"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -52,18 +52,18 @@ export function Modal({
       aria-labelledby="aegis-modal-title"
     >
       <div
-        className={`animate-scaleIn w-full ${WIDTH_CLASSES[maxWidth]} bg-white dark:bg-aegis-navySurface border border-slate-200 dark:border-aegis-navyBorder rounded-t-xl sm:rounded-xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden`}
+        className={`animate-scaleIn w-full ${WIDTH_CLASSES[maxWidth]} bg-white dark:bg-pine-surface border border-stoneBorder dark:border-pine-border rounded-t-xl sm:rounded-xl shadow-xl max-h-[92dvh] flex flex-col overflow-hidden`}
       >
-        <div className="px-5 py-3.5 border-b border-slate-200 dark:border-aegis-navyBorder flex items-start justify-between gap-3 flex-shrink-0">
+        <div className="px-5 py-4 border-b border-stoneBorder dark:border-pine-border flex items-start justify-between gap-3 flex-shrink-0">
           <div className="min-w-0">
             <h2
               id="aegis-modal-title"
-              className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate"
+              className="font-serif text-[18px] font-medium text-charcoal dark:text-[#F3F2EE] truncate leading-snug"
             >
               {title}
             </h2>
             {subtitle && (
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              <p className="text-xs text-charcoal-subtle dark:text-[#A8AEA9] mt-0.5">
                 {subtitle}
               </p>
             )}
@@ -72,7 +72,7 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Close dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+            className="p-1.5 rounded-lg text-charcoal-subtle hover:text-charcoal dark:hover:text-[#F3F2EE] hover:bg-stoneWarm dark:hover:bg-pine-elevated transition-colors"
           >
             <X className="w-4 h-4" />
           </button>

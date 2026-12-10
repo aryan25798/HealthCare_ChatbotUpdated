@@ -2,14 +2,11 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
-  BadgeCheck,
   Calendar,
   Check,
-  CheckCircle2,
   Clock,
   Printer,
   Search,
-  User,
 } from 'lucide-react'
 import { api, ApiError } from '../../api/client'
 import type { Appointment, DoctorRecord, TimeSlot } from '../../types'
@@ -30,9 +27,9 @@ interface GuidedBookingFlowProps {
 
 const STAGES = [
   { id: 1, label: 'Patient' },
-  { id: 2, label: 'Doctor' },
+  { id: 2, label: 'Physician' },
   { id: 3, label: 'Date' },
-  { id: 4, label: 'Slot' },
+  { id: 4, label: 'Time' },
   { id: 5, label: 'Review' },
   { id: 6, label: 'Confirmed' },
 ]
@@ -99,7 +96,10 @@ export function GuidedBookingFlow({
     try {
       const res = await api.getSlots(docName, dateStr)
       setSlots(res.slots)
-      if (!preserveTime || !res.slots.some((s) => s.time === appointmentTime && s.available)) {
+      if (
+        !preserveTime ||
+        !res.slots.some((s) => s.time === appointmentTime && s.available)
+      ) {
         const firstAvailable = res.slots.find((s) => s.available)
         setAppointmentTime(firstAvailable ? firstAvailable.time : '')
       }
@@ -155,7 +155,7 @@ export function GuidedBookingFlow({
     }
     if (stage === 2) {
       if (!selectedDoctorName) {
-        setError('Please select a verified physician.')
+        setError('Please select a hospital physician.')
         return
       }
       setStage(3)
@@ -163,7 +163,7 @@ export function GuidedBookingFlow({
     }
     if (stage === 3) {
       if (!appointmentDate) {
-        setError('Please choose an appointment date.')
+        setError('Please choose a preferred appointment date.')
         return
       }
       setStage(4)
@@ -171,7 +171,7 @@ export function GuidedBookingFlow({
     }
     if (stage === 4) {
       if (!appointmentTime) {
-        setError('Please choose an available time slot.')
+        setError('Please select an available time slot.')
         return
       }
       setStage(5)
@@ -203,7 +203,7 @@ export function GuidedBookingFlow({
       pushToast({
         variant: 'success',
         title: 'Appointment confirmed',
-        description: `Reference ${res.appointment.appointment_id} scheduled.`,
+        description: `Reference ${res.appointment.appointment_id}`,
       })
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
@@ -225,38 +225,41 @@ export function GuidedBookingFlow({
     { label: 'In 3 days', value: getOffsetDate(3) },
   ]
 
+  const inputCls =
+    'w-full px-3 py-2 text-xs sm:text-[13px] rounded-lg border border-stoneBorder dark:border-pine-border bg-white dark:bg-pine-elevated text-charcoal dark:text-[#F3F2EE] focus:outline-none focus:border-forest dark:focus:border-forest-bright'
+
   return (
     <Modal
       open={open}
       onClose={onClose}
-      title="Schedule Consultation"
-      subtitle={specialityOrIssue ? `${specialityOrIssue} · ${careType || 'Care'}` : 'Guided patient intake'}
+      title="Schedule Your Consultation"
+      subtitle={specialityOrIssue || 'Patient appointment registration'}
       maxWidth="2xl"
     >
       <div className="p-5 space-y-5">
-        {/* 6-Stage Progress Stepper */}
-        <nav aria-label="Booking progress" className="grid grid-cols-6 gap-1.5">
+        {/* Clean 6-Stage Stepper */}
+        <nav aria-label="Appointment booking steps" className="grid grid-cols-6 gap-1.5">
           {STAGES.map((s) => {
             const done = stage > s.id || stage === 6
             const active = stage === s.id
             return (
               <div key={s.id} className="flex flex-col items-center gap-1 min-w-0">
                 <div
-                  className={`w-full h-1.5 rounded-full transition-colors ${
+                  className={`w-full h-1 rounded-full transition-colors ${
                     done
-                      ? 'bg-emerald-500'
+                      ? 'bg-forest dark:bg-forest-bright'
                       : active
-                      ? 'bg-aegis-teal dark:bg-teal-400'
-                      : 'bg-slate-200 dark:bg-aegis-navyBorder'
+                      ? 'bg-forest/70 dark:bg-forest-bright/70'
+                      : 'bg-stoneBorder dark:bg-pine-border'
                   }`}
                 />
                 <span
                   className={`text-[10px] font-medium truncate max-w-full ${
                     active
-                      ? 'text-aegis-teal dark:text-teal-300 font-semibold'
+                      ? 'text-forest dark:text-forest-bright font-semibold'
                       : done
-                      ? 'text-emerald-700 dark:text-emerald-400'
-                      : 'text-slate-400'
+                      ? 'text-charcoal dark:text-[#F3F2EE]'
+                      : 'text-charcoal-subtle dark:text-[#7B827D]'
                   }`}
                 >
                   {s.label}
@@ -268,12 +271,12 @@ export function GuidedBookingFlow({
 
         {error && <ErrorState message={error} />}
 
-        {/* Stage 1: Patient Information */}
+        {/* Stage 1: Patient Details */}
         {stage === 1 && (
           <div className="space-y-3.5 animate-fadeUp">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                   Full Name *
                 </label>
                 <input
@@ -282,12 +285,12 @@ export function GuidedBookingFlow({
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
                   placeholder="e.g. Aarohi Sharma"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                  className={inputCls}
                 />
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                     Age *
                   </label>
                   <input
@@ -298,17 +301,17 @@ export function GuidedBookingFlow({
                     value={age}
                     onChange={(e) => setAge(e.target.value)}
                     placeholder="34"
-                    className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                    className={inputCls}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                     Gender *
                   </label>
                   <select
                     value={gender}
                     onChange={(e) => setGender(e.target.value)}
-                    className="w-full px-2 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                    className={inputCls}
                   >
                     <option value="Female">Female</option>
                     <option value="Male">Male</option>
@@ -320,7 +323,7 @@ export function GuidedBookingFlow({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                   Phone Number *
                 </label>
                 <input
@@ -329,11 +332,11 @@ export function GuidedBookingFlow({
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="+91 9876543210"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                   Email Address *
                 </label>
                 <input
@@ -342,14 +345,14 @@ export function GuidedBookingFlow({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="patient@example.com"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-teal-500/40"
+                  className={inputCls}
                 />
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                   Blood Group (Optional)
                 </label>
                 <input
@@ -357,11 +360,11 @@ export function GuidedBookingFlow({
                   value={bloodGroup}
                   onChange={(e) => setBloodGroup(e.target.value)}
                   placeholder="e.g. O+"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
                   Emergency Contact (Optional)
                 </label>
                 <input
@@ -369,40 +372,40 @@ export function GuidedBookingFlow({
                   value={emergencyContact}
                   onChange={(e) => setEmergencyContact(e.target.value)}
                   placeholder="Name & phone"
-                  className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                  className={inputCls}
                 />
               </div>
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                Symptom Notes for Physician
+              <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1">
+                Reason for visit / symptom notes
               </label>
               <textarea
                 rows={2}
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                className={inputCls}
               />
             </div>
           </div>
         )}
 
-        {/* Stage 2: Doctor Selection */}
+        {/* Stage 2: Physician Selection */}
         {stage === 2 && (
           <div className="space-y-3 animate-fadeUp">
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <Search className="w-3.5 h-3.5 text-charcoal-subtle absolute left-3 top-2.5" />
               <input
                 type="text"
                 value={doctorSearch}
                 onChange={(e) => setDoctorSearch(e.target.value)}
-                placeholder="Search verified physicians..."
-                className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-slate-200 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                placeholder="Search hospital physicians..."
+                className="w-full pl-8 pr-3 py-2 text-xs rounded-lg border border-stoneBorder dark:border-pine-border bg-white dark:bg-pine-elevated text-charcoal dark:text-[#F3F2EE]"
               />
             </div>
 
-            <div className="max-h-64 overflow-y-auto space-y-2 pr-1">
+            <div className="max-h-64 overflow-y-auto rounded-lg border border-stoneBorder dark:border-pine-border divide-y divide-stoneBorder/70 dark:divide-pine-border">
               {filteredDoctors.map((doc) => {
                 const active = selectedDoctorName === doc.doctor_name
                 return (
@@ -410,26 +413,25 @@ export function GuidedBookingFlow({
                     key={doc.doctor_name}
                     type="button"
                     onClick={() => setSelectedDoctorName(doc.doctor_name)}
-                    className={`w-full text-left p-3 rounded-lg border flex items-center justify-between gap-3 transition-colors ${
+                    className={`w-full text-left p-3 flex items-center justify-between gap-3 transition-colors ${
                       active
-                        ? 'border-aegis-teal dark:border-teal-500 bg-teal-50/60 dark:bg-teal-950/30'
-                        : 'border-slate-200 dark:border-aegis-navyBorder hover:bg-slate-50 dark:hover:bg-aegis-navyElevated'
+                        ? 'bg-forest-soft dark:bg-[#1C332B]'
+                        : 'bg-white dark:bg-pine-surface hover:bg-stoneWarm/60 dark:hover:bg-pine-elevated'
                     }`}
                   >
                     <div className="min-w-0">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      <p className="text-xs font-semibold text-charcoal dark:text-[#F3F2EE] truncate">
                         {doc.doctor_name}
                       </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1 mt-0.5">
-                        <BadgeCheck className="w-3 h-3 text-aegis-teal dark:text-teal-400" />
+                      <p className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] mt-0.5">
                         {doc.speciality_name || doc.issue_name || specialityOrIssue}
                       </p>
                     </div>
                     <span
                       className={`w-5 h-5 rounded-full flex items-center justify-center border flex-shrink-0 ${
                         active
-                          ? 'bg-aegis-teal border-aegis-teal text-white'
-                          : 'border-slate-300 dark:border-slate-600'
+                          ? 'bg-forest border-forest text-white'
+                          : 'border-stoneBorder dark:border-pine-border'
                       }`}
                     >
                       {active && <Check className="w-3 h-3" />}
@@ -445,8 +447,8 @@ export function GuidedBookingFlow({
         {stage === 3 && (
           <div className="space-y-4 animate-fadeUp">
             <div>
-              <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
-                Quick date options
+              <p className="text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-2">
+                Select a date
               </p>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {quickDates.map((d) => (
@@ -456,12 +458,12 @@ export function GuidedBookingFlow({
                     onClick={() => setAppointmentDate(d.value)}
                     className={`p-2.5 rounded-lg border text-left transition-colors ${
                       appointmentDate === d.value
-                        ? 'border-aegis-teal bg-teal-50/70 dark:bg-teal-950/40 text-teal-900 dark:text-teal-200'
-                        : 'border-slate-200 dark:border-aegis-navyBorder hover:bg-slate-50 dark:hover:bg-aegis-navyElevated text-slate-700 dark:text-slate-200'
+                        ? 'border-forest bg-forest-soft dark:bg-[#1C332B] text-forest dark:text-[#A3D5C3]'
+                        : 'border-stoneBorder dark:border-pine-border hover:bg-stoneWarm dark:hover:bg-pine-elevated text-charcoal dark:text-[#F3F2EE]'
                     }`}
                   >
                     <span className="block text-xs font-semibold">{d.label}</span>
-                    <span className="block text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                    <span className="block text-[11px] font-mono text-charcoal-subtle dark:text-[#A8AEA9] mt-0.5">
                       {d.value}
                     </span>
                   </button>
@@ -470,35 +472,36 @@ export function GuidedBookingFlow({
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Or select any upcoming date
+              <label className="block text-xs font-medium text-charcoal-muted dark:text-[#C5CAC6] mb-1.5">
+                Or choose another calendar date
               </label>
               <div className="relative max-w-xs">
-                <Calendar className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
+                <Calendar className="w-4 h-4 text-charcoal-subtle absolute left-3 top-2.5 pointer-events-none" />
                 <input
                   type="date"
                   min={getOffsetDate(0)}
+                  max={getOffsetDate(30)}
                   value={appointmentDate}
                   onChange={(e) => setAppointmentDate(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-slate-300 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navyElevated text-slate-900 dark:text-slate-100"
+                  className="w-full pl-9 pr-3 py-2 text-xs rounded-lg border border-stoneBorder dark:border-pine-border bg-white dark:bg-pine-elevated text-charcoal dark:text-[#F3F2EE]"
                 />
               </div>
             </div>
           </div>
         )}
 
-        {/* Stage 4: Available Time Slots */}
+        {/* Stage 4: Live Available Time Slots */}
         {stage === 4 && (
           <div className="space-y-3 animate-fadeUp">
             <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="text-slate-600 dark:text-slate-300">
-                Schedule for <strong>{selectedDoctorName}</strong> on{' '}
+              <span className="text-charcoal-muted dark:text-[#C5CAC6]">
+                Availability for <strong className="text-charcoal dark:text-[#F3F2EE]">{selectedDoctorName}</strong> on{' '}
                 <span className="font-mono">{appointmentDate}</span>
               </span>
               <button
                 type="button"
                 onClick={() => setStage(3)}
-                className="text-aegis-teal dark:text-teal-400 font-medium hover:underline"
+                className="text-forest dark:text-forest-bright font-medium hover:underline"
               >
                 Change date
               </button>
@@ -510,133 +513,148 @@ export function GuidedBookingFlow({
                   <Skeleton key={i} className="h-9 w-full" />
                 ))}
               </div>
+            ) : slots.filter((s) => s.available).length === 0 ? (
+              <div className="rounded-lg border border-stoneBorder dark:border-pine-border bg-stoneWarm/50 dark:bg-pine-elevated/60 p-4 text-xs text-charcoal-muted dark:text-[#A7BAB5] flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  No open time slots remain on {appointmentDate}. Please pick another date or physician.
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button size="xs" variant="secondary" onClick={() => setStage(3)}>
+                    Pick another date
+                  </Button>
+                  <Button size="xs" variant="subtle" onClick={() => setStage(2)}>
+                    Change physician
+                  </Button>
+                </div>
+              </div>
             ) : (
               <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {slots.map((slot) => {
-                  const selected = appointmentTime === slot.time
-                  return (
-                    <button
-                      key={slot.time}
-                      type="button"
-                      disabled={!slot.available}
-                      onClick={() => setAppointmentTime(slot.time)}
-                      className={`py-2 px-2 rounded-lg text-xs font-mono border flex items-center justify-center gap-1.5 transition-all ${
-                        !slot.available
-                          ? 'bg-slate-100 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-slate-400 line-through cursor-not-allowed'
-                          : selected
-                          ? 'bg-aegis-teal border-aegis-teal text-white shadow-xs'
-                          : 'bg-white dark:bg-aegis-navyElevated border-slate-200 dark:border-aegis-navyBorder hover:border-aegis-teal text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      <Clock className="w-3 h-3" />
-                      {slot.time}
-                    </button>
-                  )
-                })}
+                {slots
+                  .filter((slot) => slot.available)
+                  .map((slot) => {
+                    const selected = appointmentTime === slot.time
+                    return (
+                      <button
+                        key={slot.time}
+                        type="button"
+                        onClick={() => setAppointmentTime(slot.time)}
+                        className={`py-2 px-2 rounded-lg text-xs font-mono border flex items-center justify-center gap-1.5 transition-colors ${
+                          selected
+                            ? 'bg-forest dark:bg-[#1E7C72] border-forest text-white'
+                            : 'bg-white dark:bg-pine-elevated border-stoneBorder dark:border-pine-border hover:border-forest text-charcoal dark:text-[#EDF3F1]'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        {slot.time}
+                      </button>
+                    )
+                  })}
               </div>
             )}
           </div>
         )}
 
-        {/* Stage 5: Review Information */}
+        {/* Stage 5: Review Details */}
         {stage === 5 && (
           <div className="space-y-3 animate-fadeUp">
-            <div className="rounded-xl border border-slate-200 dark:border-aegis-navyBorder bg-slate-50/70 dark:bg-aegis-navyElevated/60 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl border border-stoneBorder dark:border-pine-border bg-ivory dark:bg-pine-elevated/60 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                  <User className="w-3 h-3" /> Patient
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
+                  Patient
                 </span>
-                <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                <p className="font-semibold text-charcoal dark:text-[#F3F2EE] mt-0.5">
                   {fullName} ({age} yrs · {gender})
                 </p>
-                <p className="text-slate-600 dark:text-slate-300 mt-0.5">
+                <p className="text-charcoal-muted dark:text-[#A8AEA9] mt-0.5">
                   {phone} · {email}
                 </p>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
-                  <Calendar className="w-3 h-3" /> Consultation
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
+                  Consultation
                 </span>
-                <p className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
+                <p className="font-semibold text-charcoal dark:text-[#F3F2EE] mt-0.5">
                   {selectedDoctorName}
                 </p>
-                <p className="text-slate-600 dark:text-slate-300 mt-0.5 font-mono">
+                <p className="text-charcoal-muted dark:text-[#A8AEA9] mt-0.5 font-mono">
                   {appointmentDate} at {appointmentTime}
                 </p>
               </div>
               {notes.trim() && (
-                <div className="sm:col-span-2 pt-2 border-t border-slate-200 dark:border-aegis-navyBorder">
-                  <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                    Notes
+                <div className="sm:col-span-2 pt-2 border-t border-stoneBorder dark:border-pine-border">
+                  <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
+                    Visit notes
                   </span>
-                  <p className="text-slate-700 dark:text-slate-200 mt-0.5">{notes}</p>
+                  <p className="text-charcoal dark:text-[#E5E7E4] mt-0.5">{notes}</p>
                 </div>
               )}
             </div>
           </div>
         )}
 
-        {/* Stage 6: Backend Confirmed Receipt */}
+        {/* Stage 6: Backend-Confirmed Receipt */}
         {stage === 6 && confirmedAppt && (
           <div className="space-y-4 animate-fadeUp">
-            <div className="rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 p-4 flex items-start gap-3">
-              <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 flex-shrink-0 mt-0.5" />
+            <div className="rounded-xl bg-[#F3F8F5] dark:bg-[#162620] border border-[#C6DDD2] dark:border-[#2C4D41] p-4 flex items-start gap-3">
+              <span className="w-5 h-5 rounded-full bg-forest dark:bg-[#235E4C] text-white inline-flex items-center justify-center flex-shrink-0 mt-0.5">
+                <Check className="w-3 h-3" />
+              </span>
               <div>
-                <h3 className="text-sm font-semibold text-emerald-950 dark:text-emerald-100">
-                  Appointment Confirmed &amp; Saved
+                <h3 className="font-serif text-[16px] font-medium text-charcoal dark:text-[#F3F2EE]">
+                  Your appointment is confirmed
                 </h3>
-                <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-0.5">
-                  Please arrive 15 minutes early with prior test reports or current prescriptions.
+                <p className="text-xs text-charcoal-muted dark:text-[#C5CAC6] mt-0.5">
+                  Please arrive 15 minutes before your scheduled time with any prior test reports.
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-200 dark:border-aegis-navyBorder bg-slate-50/70 dark:bg-aegis-navyElevated/60 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="rounded-xl border border-stoneBorder dark:border-pine-border bg-ivory dark:bg-pine-elevated/60 p-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                  Appointment ID
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
+                  Confirmation Reference
                 </span>
-                <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-50">
+                <span className="font-mono text-sm font-semibold text-charcoal dark:text-[#F3F2EE]">
                   {confirmedAppt.appointment_id}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
                   Status
                 </span>
-                <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 font-semibold">
+                <span className="inline-block mt-0.5 px-2 py-0.5 rounded bg-forest-soft dark:bg-[#1C332B] text-forest dark:text-[#A3D5C3] font-medium">
                   {confirmedAppt.status}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
                   Patient
                 </span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-semibold text-charcoal dark:text-[#F3F2EE]">
                   {confirmedAppt.patient_name}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
                   Physician
                 </span>
-                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-semibold text-charcoal dark:text-[#F3F2EE]">
                   {confirmedAppt.doctor_name}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
-                  Department / Issue
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
+                  Department / Focus
                 </span>
-                <span className="font-medium text-slate-800 dark:text-slate-200">
-                  {confirmedAppt.speciality_or_issue} ({confirmedAppt.care_type})
+                <span className="font-medium text-charcoal dark:text-[#E5E7E4]">
+                  {confirmedAppt.speciality_or_issue}
                 </span>
               </div>
               <div>
-                <span className="text-[11px] text-slate-500 dark:text-slate-400 block">
+                <span className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9] block">
                   Date &amp; Time
                 </span>
-                <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                <span className="font-mono font-semibold text-charcoal dark:text-[#F3F2EE]">
                   {confirmedAppt.appointment_date} · {confirmedAppt.appointment_time}
                 </span>
               </div>
@@ -644,8 +662,8 @@ export function GuidedBookingFlow({
           </div>
         )}
 
-        {/* Footer Controls */}
-        <div className="pt-3 border-t border-slate-200 dark:border-aegis-navyBorder flex items-center justify-between gap-2">
+        {/* Modal Footer */}
+        <div className="pt-3 border-t border-stoneBorder dark:border-pine-border flex items-center justify-between gap-2">
           {stage < 6 ? (
             <>
               <Button
@@ -667,7 +685,7 @@ export function GuidedBookingFlow({
                   loading={submitting}
                   onClick={() => void handleConfirmBooking()}
                 >
-                  Confirm &amp; Book Appointment
+                  Confirm Appointment
                 </Button>
               )}
             </>
@@ -675,7 +693,7 @@ export function GuidedBookingFlow({
             <div className="w-full flex items-center justify-end gap-2">
               <Button variant="secondary" onClick={() => window.print()}>
                 <Printer className="w-3.5 h-3.5" />
-                Print Receipt
+                Print receipt
               </Button>
               <Button variant="primary" onClick={onClose}>
                 Done

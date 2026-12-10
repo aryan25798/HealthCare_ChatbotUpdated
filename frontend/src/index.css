@@ -3,27 +3,27 @@
 @tailwind utilities;
 
 :root {
-  --bg-canvas: #faf9f7;
+  --bg-canvas: #f4f7f6;
   --bg-surface: #ffffff;
-  --bg-subtle: #f3f2ef;
-  --border-hairline: #e5e7eb;
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --accent: #0d7a72;
-  --accent-hover: #0b665f;
+  --bg-subtle: #eaf1ef;
+  --border-hairline: #d8e4e0;
+  --text-primary: #162422;
+  --text-secondary: #485c58;
+  --text-muted: #6a7d79;
+  --accent: #17645c;
+  --accent-hover: #124f49;
 }
 
 .dark {
-  --bg-canvas: #0a0f1a;
-  --bg-surface: #111827;
-  --bg-subtle: #161f30;
-  --border-hairline: #1f2d42;
-  --text-primary: #f1f5f9;
-  --text-secondary: #94a3b8;
-  --text-muted: #64748b;
-  --accent: #14b8a6;
-  --accent-hover: #0d9488;
+  --bg-canvas: #0d1514;
+  --bg-surface: #15201e;
+  --bg-subtle: #1c2b28;
+  --border-hairline: #253834;
+  --text-primary: #edf3f1;
+  --text-secondary: #a7bab5;
+  --text-muted: #768c87;
+  --accent: #1e7c72;
+  --accent-hover: #17645c;
 }
 
 @layer base {
@@ -45,7 +45,6 @@
   padding-top: env(safe-area-inset-top);
 }
 
-/* Thin theme-aware scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -54,11 +53,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.35);
+  background: rgba(106, 125, 121, 0.28);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.55);
+  background: rgba(106, 125, 121, 0.48);
 }
 
 @media (prefers-reduced-motion: reduce) {

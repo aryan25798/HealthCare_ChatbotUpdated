@@ -24,8 +24,7 @@ function getInitialTheme(): Theme {
   }
   try {
     const saved = localStorage.getItem(STORAGE_KEY)
-    if (saved === 'dark' || saved === 'light') return saved
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) return 'dark'
+    if (saved === 'dark') return 'dark'
   } catch {
     // ignore storage access issues
   }

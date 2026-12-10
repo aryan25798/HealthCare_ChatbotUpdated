@@ -3,26 +3,42 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <title>Aegis Hospital — Clinical Care &amp; Operations</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="apple-touch-icon" href="/favicon.svg" />
+    <title>Aegis Multi-Specialty Hospital — Patient Care &amp; Appointments</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap"
       rel="stylesheet"
+    />
+    <link
+      rel="preload"
+      as="image"
+      type="image/webp"
+      href="/aegis-bg-light.webp"
+      media="(min-width: 768px)"
+    />
+    <link
+      rel="preload"
+      as="image"
+      type="image/webp"
+      href="/aegis-bg-light-mobile.webp"
+      media="(max-width: 767px)"
     />
     <script>
       (function () {
         try {
-          var saved = localStorage.getItem('aegis_theme');
-          var prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-          if (saved === 'dark' || (!saved && prefersDark)) {
+          if (localStorage.getItem('aegis_theme') === 'dark') {
             document.documentElement.classList.add('dark');
+          } else {
+            document.documentElement.classList.remove('dark');
           }
         } catch (e) {}
       })();
     </script>
   </head>
-  <body class="antialiased selection:bg-teal-500/20 selection:text-teal-700 dark:selection:text-teal-300">
+  <body class="antialiased selection:bg-[#1B4D3E]/15 selection:text-[#1B4D3E] dark:selection:bg-[#5BA38B]/20 dark:selection:text-[#A3D5C3]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

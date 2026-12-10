@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowUp, Loader2, ShieldAlert } from 'lucide-react'
+import { Loader2, Send, ShieldCheck } from 'lucide-react'
 
 interface ChatComposerProps {
   disabled?: boolean
   loading?: boolean
+  emergencyPhone: string
+  placeholder?: string
   onSend: (message: string) => void
 }
 
 export function ChatComposer({
   disabled = false,
   loading = false,
+  emergencyPhone,
+  placeholder = 'Type your message here...',
   onSend,
 }: ChatComposerProps) {
   const [value, setValue] = useState('')
@@ -20,7 +24,7 @@ export function ChatComposer({
     if (!el) return
     el.style.height = 'auto'
     const nextHeight = Math.min(el.scrollHeight, 144)
-    el.style.height = `${Math.max(nextHeight, 44)}px`
+    el.style.height = `${Math.max(nextHeight, 42)}px`
   }, [value])
 
   const submit = () => {
@@ -29,7 +33,7 @@ export function ChatComposer({
     onSend(trimmed)
     setValue('')
     if (textareaRef.current) {
-      textareaRef.current.style.height = '44px'
+      textareaRef.current.style.height = '42px'
     }
   }
 
@@ -41,11 +45,12 @@ export function ChatComposer({
   }
 
   const canSend = Boolean(value.trim()) && !disabled && !loading
+  const telHref = `tel:${emergencyPhone.split('/')[0].replace(/[^+\d]/g, '')}`
 
   return (
-    <div className="flex-shrink-0 border-t border-slate-200/80 dark:border-aegis-navyBorder bg-aegis-canvas/95 dark:bg-aegis-navy/95 px-3 sm:px-6 pt-3 pb-safe">
-      <div className="max-w-3xl mx-auto">
-        <div className="flex items-end gap-2 rounded-2xl border border-slate-300/90 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navySurface px-3 py-2 shadow-sm focus-within:border-aegis-teal dark:focus-within:border-teal-500 focus-within:ring-2 focus-within:ring-teal-500/15 transition-all duration-150">
+    <footer className="flex-shrink-0 relative z-20 px-3.5 sm:px-6 pt-2 pb-safe">
+      <div className="max-w-[46rem] mx-auto space-y-2">
+        <div className="flex items-end gap-2 rounded-[26px] border border-stoneBorder dark:border-pine-border bg-white/95 dark:bg-pine-surface/95 backdrop-blur-md pl-4 pr-2 py-1.5 shadow-[0_6px_28px_rgba(16,44,40,0.08)] transition-colors focus-within:border-forest dark:focus-within:border-forest-bright">
           <textarea
             ref={textareaRef}
             rows={1}
@@ -53,9 +58,9 @@ export function ChatComposer({
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
             disabled={disabled || loading}
-            aria-label="Message Aegis Hospital Care Coordinator"
-            placeholder="Describe symptoms, ask for other doctors, or share booking details..."
-            className="flex-1 resize-none bg-transparent text-[14px] leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none py-1.5 max-h-36 min-h-[44px] disabled:opacity-60"
+            aria-label="Message Aegis Care Coordinator"
+            placeholder={placeholder}
+            className="flex-1 resize-none bg-transparent text-[15px] leading-relaxed text-charcoal dark:text-[#EDF3F1] placeholder:text-charcoal-subtle dark:placeholder:text-[#768C87] focus:outline-none py-2 max-h-[144px] min-h-[42px] disabled:opacity-60"
           />
 
           <button
@@ -63,30 +68,44 @@ export function ChatComposer({
             onClick={submit}
             disabled={!canSend}
             aria-label="Send message"
-            className={`h-9 w-9 rounded-xl flex items-center justify-center flex-shrink-0 transition-all duration-150 mb-0.5 ${
+            className={`h-10 w-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors duration-150 mb-0.5 ${
               canSend
-                ? 'bg-aegis-teal hover:bg-aegis-tealHover dark:bg-teal-600 dark:hover:bg-teal-500 text-white active:scale-95 shadow-xs'
-                : 'bg-slate-100 dark:bg-aegis-navyElevated text-slate-400 dark:text-slate-600 cursor-not-allowed'
+                ? 'bg-forest hover:bg-forest-hover dark:bg-[#1E7C72] dark:hover:bg-[#17645C] text-white'
+                : 'bg-stoneWarm dark:bg-pine-elevated text-charcoal-subtle/60 dark:text-[#5C706B] cursor-not-allowed'
             }`}
           >
             {loading ? (
               <Loader2 className="w-4 h-4 animate-spin" />
             ) : (
-              <ArrowUp className="w-4 h-4" />
+              <Send className="w-4 h-4" />
             )}
           </button>
         </div>
 
-        <div className="mt-1.5 flex items-center justify-between gap-2 px-1 text-[10px] text-slate-500 dark:text-slate-400">
-          <span className="inline-flex items-center gap-1">
-            <ShieldAlert className="w-3 h-3 text-amber-600 dark:text-amber-400 flex-shrink-0" />
-            Care coordination only — does not diagnose or prescribe. Call emergency services for urgent symptoms.
+        {/* Quiet Single-Line Emergency & Care Disclaimer */}
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-2 text-[11px] text-charcoal-muted dark:text-[#A7BAB5]">
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            <ShieldCheck className="w-3.5 h-3.5 text-forest dark:text-forest-bright flex-shrink-0" />
+            <span>
+              In case of a medical emergency, visit our nearest{' '}
+              <strong className="font-medium text-charcoal dark:text-[#EDF3F1]">
+                emergency department
+              </strong>{' '}
+              or call{' '}
+              <a
+                href={telHref}
+                className="font-medium text-forest dark:text-forest-bright underline underline-offset-2"
+              >
+                {emergencyPhone}
+              </a>
+              .
+            </span>
           </span>
-          <span className="hidden sm:inline text-slate-400 flex-shrink-0">
-            Enter to send · Shift+Enter for newline
+          <span className="hidden md:inline text-[10px] text-charcoal-subtle dark:text-[#768C87] flex-shrink-0">
+            Enter to send · Shift+Enter for new line
           </span>
         </div>
       </div>
-    </div>
+    </footer>
   )
 }

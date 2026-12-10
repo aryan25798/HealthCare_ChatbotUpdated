@@ -5,14 +5,14 @@ function renderInline(text: string): React.ReactNode[] {
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
-        <strong key={idx} className="font-semibold text-slate-900 dark:text-slate-50">
+        <strong key={idx} className="font-semibold text-charcoal dark:text-[#F3F2EE]">
           {part.slice(2, -2)}
         </strong>
       )
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return (
-        <em key={idx} className="italic text-slate-600 dark:text-slate-300">
+        <em key={idx} className="italic text-charcoal-muted dark:text-[#C5CAC6]">
           {part.slice(1, -1)}
         </em>
       )
@@ -71,11 +71,16 @@ export function MarkdownText({
   }
 
   return (
-    <div className={`space-y-2.5 text-[14px] leading-[1.6] text-slate-700 dark:text-slate-200 ${className}`}>
+    <div
+      className={`space-y-3 text-[15px] leading-[1.68] text-charcoal dark:text-[#E5E7E4] ${className}`}
+    >
       {blocks.map((block, idx) => {
         if (block.type === 'ul') {
           return (
-            <ul key={idx} className="space-y-1 pl-4 list-disc marker:text-slate-400">
+            <ul
+              key={idx}
+              className="space-y-1.5 pl-4 list-disc marker:text-charcoal-subtle dark:marker:text-[#7B827D]"
+            >
               {block.items.map((item, i) => (
                 <li key={i}>{renderInline(item)}</li>
               ))}
@@ -84,7 +89,10 @@ export function MarkdownText({
         }
         if (block.type === 'ol') {
           return (
-            <ol key={idx} className="space-y-1.5 pl-5 list-decimal marker:text-teal-700 dark:marker:text-teal-400 marker:font-semibold">
+            <ol
+              key={idx}
+              className="space-y-1.5 pl-5 list-decimal marker:text-forest dark:marker:text-forest-bright marker:font-medium"
+            >
               {block.items.map((item, i) => (
                 <li key={i}>{renderInline(item)}</li>
               ))}

@@ -1,4 +1,4 @@
-import { PhoneCall, ShieldAlert } from 'lucide-react'
+import { PhoneCall } from 'lucide-react'
 
 interface EmergencyAlertCardProps {
   category: string | null
@@ -11,32 +11,27 @@ export function EmergencyAlertCard({
   emergencyPhone,
   hospitalName,
 }: EmergencyAlertCardProps) {
-  const primaryTel = emergencyPhone.split('/')[0].trim()
+  const primaryTel = emergencyPhone.split('/')[0].replace(/[^+\d]/g, '')
 
   return (
     <div
       role="alert"
-      className="mt-3 rounded-xl border border-red-300 dark:border-red-800/80 border-l-4 border-l-red-600 bg-red-50/90 dark:bg-red-950/40 p-4 space-y-3"
+      className="mt-3 rounded-lg border border-red-200 dark:border-red-900/70 border-l-4 border-l-red-700 bg-red-50/90 dark:bg-red-950/35 p-4 space-y-2.5"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="p-1.5 rounded-lg bg-red-600 text-white">
-            <ShieldAlert className="w-4 h-4" />
-          </span>
-          <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-red-700 dark:text-red-300">
-              Urgent Emergency Directive
+      <div className="flex flex-wrap items-start justify-between gap-2.5">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-red-800 dark:text-red-300">
+            Immediate Emergency Care Recommended
+          </p>
+          {category && (
+            <p className="font-serif text-[17px] font-medium text-red-950 dark:text-red-100 mt-0.5">
+              {category}
             </p>
-            {category && (
-              <p className="text-xs font-medium text-red-900 dark:text-red-200">
-                {category}
-              </p>
-            )}
-          </div>
+          )}
         </div>
         <a
-          href={`tel:${primaryTel.replace(/[^+\d]/g, '')}`}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold transition-colors"
+          href={`tel:${primaryTel}`}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-medium transition-colors"
         >
           <PhoneCall className="w-3.5 h-3.5" />
           Call {emergencyPhone}
@@ -44,7 +39,7 @@ export function EmergencyAlertCard({
       </div>
 
       <p className="text-xs text-red-900 dark:text-red-200 leading-relaxed">
-        Do not wait for an online consultation. Proceed immediately to the nearest 24/7 Emergency Department ({hospitalName}) and do not drive yourself if symptoms are acute.
+        Please do not wait for an appointment booking. Proceed immediately to the nearest Emergency Department ({hospitalName} Emergency Care is open 24/7) and avoid driving yourself.
       </p>
     </div>
   )

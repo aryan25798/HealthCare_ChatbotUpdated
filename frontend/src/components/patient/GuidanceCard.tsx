@@ -1,49 +1,45 @@
-import { ClipboardCheck } from 'lucide-react'
-
 interface GuidanceCardProps {
   specialityOrIssue: string | null
   careType: 'Specialised' | 'General' | null
   steps: string[]
-  compact?: boolean
 }
 
 export function GuidanceCard({
   specialityOrIssue,
   careType,
   steps,
-  compact = false,
 }: GuidanceCardProps) {
   if (!steps.length) return null
 
+  const departmentLabel =
+    careType === 'Specialised'
+      ? specialityOrIssue || 'Specialist Care'
+      : specialityOrIssue || 'General Medicine'
+
   return (
-    <div className="rounded-xl border border-slate-200 dark:border-aegis-navyBorder bg-white dark:bg-aegis-navySurface p-3.5 sm:p-4">
-      <div className="flex items-center justify-between gap-2 mb-2.5">
-        <div className="flex items-center gap-2 min-w-0">
-          <ClipboardCheck className="w-4 h-4 text-aegis-teal dark:text-teal-400 flex-shrink-0" />
-          <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-            Pre-Consultation Steps
-            {specialityOrIssue ? ` · ${specialityOrIssue}` : ''}
-          </h4>
-        </div>
-        {careType && (
-          <span className="text-[10px] font-semibold uppercase tracking-wide px-2 py-0.5 rounded-md bg-teal-50 dark:bg-teal-950/60 text-teal-800 dark:text-teal-300 border border-teal-200/70 dark:border-teal-800/50 flex-shrink-0">
-            {careType}
-          </span>
-        )}
+    <section className="rounded-xl border border-stoneBorder dark:border-pine-border bg-white dark:bg-pine-surface p-4 sm:p-5 space-y-3">
+      <div className="flex items-baseline justify-between gap-2 pb-2.5 border-b border-stoneBorder/70 dark:border-pine-border">
+        <h4 className="font-serif text-[16px] font-medium text-charcoal dark:text-[#F3F2EE]">
+          Before your {departmentLabel} consultation
+        </h4>
+        <span className="text-[11px] font-medium text-forest dark:text-forest-bright flex-shrink-0">
+          Preparation steps
+        </span>
       </div>
-      <ol className={compact ? 'space-y-2' : 'space-y-2.5'}>
+
+      <ol className="space-y-2.5">
         {steps.map((step, idx) => (
           <li
             key={idx}
-            className="flex items-start gap-2.5 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+            className="flex items-start gap-3 text-[13px] text-charcoal-muted dark:text-[#C5CAC6] leading-relaxed"
           >
-            <span className="flex-shrink-0 w-4 h-4 rounded-full bg-teal-600/10 dark:bg-teal-400/15 text-teal-800 dark:text-teal-300 font-semibold text-[10px] flex items-center justify-center mt-0.5">
-              {idx + 1}
+            <span className="font-serif text-[14px] font-medium text-forest dark:text-forest-bright flex-shrink-0 w-5 text-right tabular-nums">
+              {String(idx + 1).padStart(2, '0')}
             </span>
             <span className="break-words">{step}</span>
           </li>
         ))}
       </ol>
-    </div>
+    </section>
   )
 }

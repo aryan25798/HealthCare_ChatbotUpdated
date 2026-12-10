@@ -15,13 +15,13 @@ export function EmptyState({
 }) {
   return (
     <div className="py-10 px-4 text-center flex flex-col items-center justify-center">
-      <div className="w-10 h-10 rounded-xl bg-slate-100 dark:bg-aegis-navyElevated border border-slate-200 dark:border-aegis-navyBorder flex items-center justify-center text-slate-500 dark:text-slate-400 mb-3">
+      <div className="w-10 h-10 rounded-xl bg-stoneWarm dark:bg-pine-elevated border border-stoneBorder dark:border-pine-border flex items-center justify-center text-charcoal-subtle dark:text-[#A8AEA9] mb-3">
         {icon}
       </div>
-      <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100">
+      <p className="text-xs sm:text-sm font-medium text-charcoal dark:text-[#F3F2EE]">
         {title}
       </p>
-      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-sm">
+      <p className="text-xs text-charcoal-subtle dark:text-[#A8AEA9] mt-1 max-w-sm">
         {description}
       </p>
       {action && <div className="mt-4">{action}</div>}
@@ -39,11 +39,11 @@ export function ErrorState({
   return (
     <div
       role="alert"
-      className="p-3.5 rounded-lg bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/70 text-xs text-red-800 dark:text-red-200 flex items-center justify-between gap-3"
+      className="p-3.5 rounded-lg bg-red-50/90 dark:bg-red-950/35 border border-red-200 dark:border-red-900/60 text-xs text-red-800 dark:text-red-200 flex items-center justify-between gap-3"
     >
       <div className="flex items-start gap-2 min-w-0">
-        <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
-        <span className="break-words">{message}</span>
+        <AlertCircle className="w-4 h-4 text-red-700 dark:text-red-400 flex-shrink-0 mt-0.5" />
+        <span className="break-words leading-relaxed">{message}</span>
       </div>
       {onRetry && (
         <Button size="xs" variant="secondary" onClick={onRetry} className="flex-shrink-0">

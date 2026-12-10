@@ -1,4 +1,4 @@
-import { Calendar, CheckCircle2, Printer, Stethoscope } from 'lucide-react'
+import { Check, Printer } from 'lucide-react'
 import type { Appointment } from '../../types'
 import { Button } from '../ui'
 
@@ -8,49 +8,63 @@ export function AppointmentReceiptCard({
   appointment: Appointment
 }) {
   return (
-    <div className="mt-3 rounded-xl border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/60 dark:bg-emerald-950/25 p-4 space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <section className="mt-3 rounded-xl border border-[#C6DDD2] dark:border-[#2C4D41] bg-[#F3F8F5] dark:bg-[#162620] p-4 sm:p-5 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#D5E6DD] dark:border-[#254036]">
         <div className="flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <span className="text-xs font-semibold text-emerald-950 dark:text-emerald-100">
+          <span className="w-5 h-5 rounded-full bg-forest dark:bg-[#235E4C] text-white inline-flex items-center justify-center">
+            <Check className="w-3 h-3" />
+          </span>
+          <span className="font-serif text-[16px] font-medium text-charcoal dark:text-[#F3F2EE]">
             Appointment Confirmed
           </span>
         </div>
-        <span className="font-mono text-xs font-semibold px-2 py-0.5 rounded-md bg-white dark:bg-aegis-navySurface border border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300">
+        <span className="font-mono text-xs font-medium px-2.5 py-0.5 rounded-md bg-white dark:bg-pine-surface border border-stoneBorder dark:border-pine-border text-charcoal dark:text-[#F3F2EE]">
           {appointment.appointment_id}
         </span>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-        <div className="flex items-start gap-2">
-          <Stethoscope className="w-3.5 h-3.5 text-slate-400 mt-0.5 flex-shrink-0" />
-          <div className="min-w-0">
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Physician</p>
-            <p className="font-medium text-slate-900 dark:text-slate-100 truncate">
-              {appointment.doctor_name}
-            </p>
-          </div>
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        <div>
+          <dt className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9]">
+            Physician
+          </dt>
+          <dd className="font-medium text-charcoal dark:text-[#F3F2EE] mt-0.5">
+            {appointment.doctor_name}
+          </dd>
         </div>
-        <div className="flex items-start gap-2">
-          <Calendar className="w-3.5 h-3.5 text-slate-400 mt-0.5 flex-shrink-0" />
-          <div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">Date &amp; Time</p>
-            <p className="font-medium text-slate-900 dark:text-slate-100">
-              {appointment.appointment_date} at {appointment.appointment_time}
-            </p>
-          </div>
+        <div>
+          <dt className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9]">
+            Date &amp; Time
+          </dt>
+          <dd className="font-medium text-charcoal dark:text-[#F3F2EE] mt-0.5">
+            {appointment.appointment_date} at {appointment.appointment_time}
+          </dd>
         </div>
-      </div>
+        <div>
+          <dt className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9]">
+            Patient
+          </dt>
+          <dd className="font-medium text-charcoal dark:text-[#F3F2EE] mt-0.5">
+            {appointment.patient_name}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-[11px] text-charcoal-subtle dark:text-[#A8AEA9]">
+            Department / Focus
+          </dt>
+          <dd className="font-medium text-charcoal dark:text-[#F3F2EE] mt-0.5">
+            {appointment.speciality_or_issue}
+          </dd>
+        </div>
+      </dl>
 
-      <div className="flex items-center justify-between pt-2 border-t border-emerald-200/70 dark:border-emerald-800/40 text-[11px] text-slate-600 dark:text-slate-400">
-        <span>
-          Patient: <strong className="text-slate-800 dark:text-slate-200">{appointment.patient_name}</strong> · {appointment.speciality_or_issue}
-        </span>
+      <div className="flex items-center justify-between pt-2.5 border-t border-[#D5E6DD] dark:border-[#254036] text-[11px] text-charcoal-muted dark:text-[#A8AEA9]">
+        <span>Please arrive 15 minutes early with prior reports.</span>
         <Button size="xs" variant="secondary" onClick={() => window.print()}>
           <Printer className="w-3 h-3" />
-          Print
+          Print receipt
         </Button>
       </div>
-    </div>
+    </section>
   )
 }

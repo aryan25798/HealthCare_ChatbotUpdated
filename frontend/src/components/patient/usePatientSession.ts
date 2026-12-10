@@ -54,7 +54,7 @@ export function usePatientSession() {
       const data = await api.getSystemStatus()
       setStatusInfo(data)
     } catch {
-      // ignore initial status fetch failure; header handles unconfigured state cleanly
+      // Hospital name and phone fall back gracefully
     }
   }, [])
 
@@ -78,13 +78,13 @@ export function usePatientSession() {
               id: `rec-${idx}-${Date.now()}`,
               role: m.role,
               content: m.content,
-              timestamp: 'Recovered',
+              timestamp: 'Earlier today',
               meta: isLastAssistant
                 ? {
                     session_id: hist.session_id,
                     reply: m.content,
                     emergency_flag: hist.emergency_flag,
-                    emergency_category: hist.emergency_flag ? 'Clinical Alert' : null,
+                    emergency_category: hist.emergency_flag ? 'Urgent Care Notice' : null,
                     intent: hist.care_type || 'General',
                     care_type: hist.care_type,
                     speciality_or_issue: hist.speciality_or_issue,
@@ -113,14 +113,17 @@ export function usePatientSession() {
           setGuidanceSteps(hist.guidance_steps || [])
           setSpecialityOrIssue(hist.speciality_or_issue)
           setCareType(hist.care_type)
+          if (hist.doctors && hist.doctors.length > 0) {
+            setMcpServerUsed('recovered_mcp')
+          }
           if (hist.emergency_flag) {
-            setEmergencyCategory('Clinical Emergency')
+            setEmergencyCategory('Urgent Care Notice')
           }
           const firstUser = hist.messages.find((m) => m.role === 'user')
           if (firstUser) setLastSymptoms(firstUser.content)
         }
       } catch {
-        // fresh session or offline recovery unavailable — start cleanly
+        // Fresh session
       } finally {
         if (!cancelled) setRecovering(false)
       }
@@ -156,19 +159,15 @@ export function usePatientSession() {
         },
       ])
       setSending(true)
-      setStageLabel('Evaluating clinical safety')
+      setStageLabel('Reviewing your request')
       if (!activeDoctors.length) {
         setLastSymptoms(trimmed)
       }
 
       try {
         await api.streamChat(sessionId, trimmed, {
-          onStatus: (stage) => {
-            if (stage === 'evaluating_clinical_safety') {
-              setStageLabel('Checking clinical safety & routing')
-            } else {
-              setStageLabel('Preparing response')
-            }
+          onStatus: () => {
+            setStageLabel('Preparing care guidance')
           },
           onToken: (chunk) => {
             setStageLabel(null)
@@ -211,7 +210,7 @@ export function usePatientSession() {
         const errorText =
           err instanceof Error
             ? err.message
-            : 'Unable to reach clinical triage service. Please retry.'
+            : 'Unable to reach our care reception desk right now. Please try again.'
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantId
@@ -234,9 +233,7 @@ export function usePatientSession() {
 
   const retryMessage = useCallback(
     (failedMsgId: string, prompt: string) => {
-      setMessages((prev) =>
-        prev.filter((m) => m.id !== failedMsgId)
-      )
+      setMessages((prev) => prev.filter((m) => m.id !== failedMsgId))
       void sendMessage(prompt)
     },
     [sendMessage]
@@ -270,7 +267,7 @@ export function usePatientSession() {
         id: `conf-${Date.now()}`,
         role: 'assistant',
         timestamp: formatTimeNow(),
-        content: `Your appointment with **${appt.doctor_name}** has been officially confirmed.`,
+        content: `Your appointment with **${appt.doctor_name}** has been confirmed.`,
         confirmedAppointment: appt,
       },
     ])
@@ -295,6 +292,5 @@ export function usePatientSession() {
     retryMessage,
     startNewSession,
     appendConfirmedAppointment,
-    refreshSystemStatus,
   }
 }

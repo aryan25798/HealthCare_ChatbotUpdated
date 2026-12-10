@@ -65,9 +65,9 @@ export function ConversationFeed({
       <div
         ref={containerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-3 sm:px-6 py-5"
+        className="flex-1 overflow-y-auto px-3.5 sm:px-6 py-5 sm:py-7"
       >
-        <div className="max-w-3xl mx-auto space-y-6 pb-4">
+        <div className="max-w-[46rem] mx-auto space-y-5 pb-4">
           {messages.map((msg) => (
             <MessageRow
               key={msg.id}
@@ -94,7 +94,7 @@ export function ConversationFeed({
           <button
             type="button"
             onClick={jumpToLatest}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-aegis-navyElevated border border-slate-200 dark:border-aegis-navyBorder shadow-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:border-aegis-teal transition-colors"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/95 dark:bg-pine-elevated/95 border border-stoneBorder dark:border-pine-border shadow-md text-xs font-medium text-charcoal dark:text-[#EDF3F1] hover:border-forest transition-colors"
           >
             <ArrowDown className="w-3.5 h-3.5" />
             Latest message

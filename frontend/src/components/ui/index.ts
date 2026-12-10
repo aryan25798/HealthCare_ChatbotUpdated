@@ -1,4 +1,4 @@
-export { AegisLogo } from './AegisLogo'
+export { AegisLogo, AegisLotusMark, AegisWordmark } from './AegisLogo'
 export { Button } from './Button'
 export { Drawer } from './Drawer'
 export { MarkdownText } from './MarkdownText'
