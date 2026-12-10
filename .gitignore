@@ -1,0 +1,36 @@
+# Environment & Secrets (NEVER commit .env)
+.env
+.env.local
+.env.*.local
+
+# Python Virtual Environments & Caches
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Runtime Data & Databases
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.sqlite*
+data/*.xlsx
+data/*.tmp*
+
+# Node / Frontend Build Artifacts
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

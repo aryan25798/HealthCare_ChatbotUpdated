@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: hospital-mcp-chatbot
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: OPENAI_MODEL
+        value: gpt-4o-mini
+      - key: DATA_DIR
+        value: /app/data
+      - key: HOSPITAL_NAME
+        value: Aegis Multi-Specialty Hospital
+      - key: HOSPITAL_EMERGENCY_PHONE
+        value: "108 / +91-11-4000-0911"
+      - key: HOSPITAL_DESK_PHONE
+        value: "+91-11-4000-0100"
+      # Set these secrets in the Render Dashboard (never commit real keys):
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: ADMIN_SECRET_KEY
+        generateValue: true
+    # NOTE ON FREE-TIER HOSTING:
+    # Render's free plan uses ephemeral local disk (/app/data resets on redeploy/restart;
+    # the 200-doctor seed re-initializes automatically, but runtime patient/appointment SQLite
+    # records require a paid Persistent Disk or an external managed database for durable persistence).
