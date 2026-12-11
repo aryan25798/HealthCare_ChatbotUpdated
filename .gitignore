@@ -27,7 +27,13 @@ data/*.tmp*
 frontend/node_modules/
 frontend/dist/
 frontend/.vite/
+frontend/playwright-report/
+frontend/test-results/
 npm-debug.log*
+
+# Load Test Artifacts
+loadtests/*.csv
+loadtests/*.html
 
 # IDE / OS
 .vscode/

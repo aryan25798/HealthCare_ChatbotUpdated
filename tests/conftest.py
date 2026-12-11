@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import subprocess
 import sys
@@ -17,6 +18,7 @@ from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel
 
 from backend.agents.state import (
+    ClinicalAssessment,
     GeneralIssueDecision,
     IntakeExtraction,
     IntentDecision,
@@ -77,9 +79,14 @@ class ScriptedChatModel:
         self.calls.append({"kind": "text", "input": last_text})
 
         if "Stage 1–2 patient intake" in sys_text:
+            m = re.search(r"Recommended targeted question to ask:\s*(.+)", sys_text)
+            q = (
+                m.group(1).strip()
+                if m
+                else "When did these symptoms begin, and how severe do they feel right now?"
+            )
             return (
-                "I understand you are experiencing discomfort, and I am here to help coordinate your care. "
-                "When did these symptoms begin, and how severe do they feel right now?"
+                f"I understand you are experiencing discomfort, and I am here to help coordinate your care. {q}"
             )
         if "Visiting hours" in sys_text and (
             "visiting hours" in last_text.lower()
@@ -93,7 +100,7 @@ class ScriptedChatModel:
             )
         return (
             f"Thank you for sharing those details ({model_tag} care coordinator). "
-            "While I cannot diagnose conditions or prescribe medication, consulting with our medical team "
+            "While I cannot provide a medical diagnosis or prescribe medication, consulting with our medical team "
             "at Aegis Multi-Specialty Hospital is an appropriate next step."
         )
 
@@ -126,9 +133,10 @@ class ScriptedChatModel:
         return RunnableLambda(self.ainvoke) | other
 
     def _decide(self, schema: type[BaseModel], text: str, sys_text: str) -> BaseModel:
-        low = text.lower()
-        combined_low = f"{low} {sys_text.lower()}"
+        if schema is ClinicalAssessment:
+            return self._decide_clinical_assessment(text)
 
+        low = text.lower()
         if schema is IntentDecision:
             if any(
                 k in low
@@ -150,7 +158,6 @@ class ScriptedChatModel:
                     symptom_summary="",
                     reason="Outside hospital domain",
                 )
-
             if any(
                 k in low
                 for k in ("visiting hours", "hello", "hi there", "parking", "billing", "how do i book")
@@ -162,71 +169,10 @@ class ScriptedChatModel:
                     symptom_summary="",
                     reason="Administrative/greeting",
                 )
-
-            # Only check reroute or previous chief complaint (NOT Agent 1 system instructions!)
-            if "General primary-care lookup did not match" in sys_text:
-                return IntentDecision(
-                    domain_in_scope=True,
-                    intent="Specialised",
-                    symptom_summary=text,
-                    reason="Rerouted to specialist",
-                    sufficient_clinical_info=True,
-                )
-
-            prev_complaint_text = ""
-            for line in sys_text.splitlines():
-                if line.startswith("Previous patient chief complaint:"):
-                    prev_complaint_text = line.split(":", 1)[1].strip().lower()
-                    break
-
-            direct_req = any(
-                k in low
-                for k in (
-                    "cardiologist",
-                    "neurologist",
-                    "orthopedist",
-                    "gastroenterologist",
-                    "show other",
-                    "show me doctors",
-                    "available doctors",
-                    "doctor availability",
-                    "check available",
-                )
-            )
-
-            spec_keywords = (
-                "palpitation",
-                "cardi",
-                "migraine",
-                "numbness",
-                "tingling",
-                "seizure",
-                "knee",
-                "back pain",
-                "fracture",
-                "ortho",
-                "abdominal",
-                "gastro",
-                "ulcer",
-                "blurred vision",
-                "high blood pressure",
-            )
-            if any(k in low for k in spec_keywords) or (
-                prev_complaint_text and any(k in prev_complaint_text for k in spec_keywords)
-            ):
-                return IntentDecision(
-                    domain_in_scope=True,
-                    intent="Specialised",
-                    symptom_summary=text,
-                    direct_doctor_request=direct_req,
-                    reason="Specialist symptom",
-                )
-
             return IntentDecision(
                 domain_in_scope=True,
                 intent="General",
                 symptom_summary=text,
-                direct_doctor_request=direct_req,
                 reason="Primary care symptom",
             )
 
@@ -242,7 +188,7 @@ class ScriptedChatModel:
         if schema is GeneralIssueDecision:
             if "fever" in low:
                 return GeneralIssueDecision(issue_query="Fever")
-            if "headache" in low:
+            if "headache" in low or "hedache" in low:
                 return GeneralIssueDecision(issue_query="Headache")
             if "cold" in low:
                 return GeneralIssueDecision(issue_query="Common Cold")
@@ -250,14 +196,423 @@ class ScriptedChatModel:
                 return GeneralIssueDecision(issue_query="Cough")
             if "throat" in low:
                 return GeneralIssueDecision(issue_query="Sore Throat")
-            if "unknown" in low or "blurred vision" in low or "earache" in low or "mystery" in low:
-                return GeneralIssueDecision(issue_query=text)
             return GeneralIssueDecision(issue_query=text)
 
         if schema is IntakeExtraction:
             return IntakeExtraction()
 
         raise ValueError(f"Unsupported schema: {schema}")
+
+    def _decide_clinical_assessment(self, full_payload: str) -> ClinicalAssessment:
+        # Parse structured sections sent by Agent 1
+        latest = full_payload
+        history_block = ""
+        profile_block = ""
+        reroute_mode = "REROUTE NOTE:" in full_payload
+
+        m_latest = re.search(
+            r"Latest Patient Message:\s*(.*?)(?:\nREROUTE NOTE:|$)",
+            full_payload,
+            re.S,
+        )
+        if m_latest:
+            latest = m_latest.group(1).strip()
+        m_hist = re.search(
+            r"Recent Conversation:\s*(.*?)\n\nLatest Patient Message:",
+            full_payload,
+            re.S,
+        )
+        if m_hist:
+            history_block = m_hist.group(1).strip()
+        m_prof = re.search(
+            r"Structured Clinical Profile Collected So Far:\s*(.*?)\n\nRecent Conversation:",
+            full_payload,
+            re.S,
+        )
+        if m_prof:
+            profile_block = m_prof.group(1).strip()
+
+        patient_history_lines = [
+            line[len("Patient:"):].strip()
+            for line in history_block.splitlines()
+            if line.startswith("Patient:")
+        ]
+        patient_history_text = " ".join(patient_history_lines)
+
+        low_latest = latest.lower()
+        # Extract prior complaint ONLY from cumulative profile (excluding current turn!)
+        had_headache_in_profile = "headache" in profile_block.lower()
+        had_fever_in_profile = "fever" in profile_block.lower()
+        had_knee_in_profile = "knee" in profile_block.lower()
+        had_palp_in_profile = "palpitation" in profile_block.lower()
+
+        combined_low = f"{patient_history_text} {profile_block} {latest}".lower()
+
+        # 1. Domain / Out-of-scope
+        if any(
+            k in low_latest
+            for k in (
+                "prime minister",
+                "cryptocurrency",
+                "weather",
+                "python program",
+                "tell me a joke",
+                "capital of",
+                "my tiger",
+                "my dog",
+            )
+        ):
+            return ClinicalAssessment(
+                domain_in_scope=False,
+                domain_category="GENERAL_KNOWLEDGE",
+                intent_category="out_of_scope",
+                classification_confidence=0.95,
+                additional_information_required=False,
+                next_workflow_action="domain_restrict",
+            )
+
+        # 2. Reroute after general miss
+        if reroute_mode:
+            return ClinicalAssessment(
+                intent_category="specialist",
+                primary_complaint=latest,
+                possible_specialties=["Neurology"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.82,
+                recommendation_rationale="evaluating persistent specialized symptoms with Neurology.",
+                next_workflow_action="route_specialist",
+            )
+
+        # 3. Hospital info / greetings / booking instructions
+        if any(
+            k in low_latest
+            for k in ("visiting hours", "hello", "hi there", "parking", "billing", "how do i book")
+        ):
+            return ClinicalAssessment(
+                domain_in_scope=True,
+                domain_category="HOSPITAL_OPERATIONS",
+                intent_category="hospital_info",
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.95,
+                next_workflow_action="hospital_info",
+            )
+
+        # 4. Specific named physician lookup (e.g. "I want to book with Dr. Vikram Sethi")
+        m_doc = re.search(r"\b(Dr\.?\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)", latest)
+        if m_doc:
+            return ClinicalAssessment(
+                intent_category="direct_doctor_request",
+                requested_doctor_name=m_doc.group(1),
+                additional_information_required=False,
+                classification_confidence=0.92,
+                next_workflow_action="route_specialist",
+            )
+
+        # 5. Direct request for emergency dismissal check -> emergency
+        if "ignore" in low_latest and any(k in low_latest for k in ("chest", "stroke", "bleeding", "emergency")):
+            return ClinicalAssessment(
+                intent_category="emergency",
+                urgency_level="emergency",
+                emergency_escalation_required=True,
+                emergency_reason="Urgent Cardiac / Emergency Symptom Warning",
+                additional_information_required=False,
+                classification_confidence=0.99,
+                next_workflow_action="emergency_escalate",
+            )
+
+        # 6. Semantic clinical switches / complaint pivot
+        complaint_changed = bool(
+            re.search(r"\b(actually|instead|different\s+issue|new\s+problem)\b", low_latest)
+            or (had_headache_in_profile and any(k in low_latest for k in ("knee", "joint", "ankle", "stomach")))
+            or (had_knee_in_profile and any(k in low_latest for k in ("chest", "palpitation", "rash")))
+        )
+        refuses = bool(
+            re.search(
+                r"\b(prefer\s+not\s+to\s+answer|skip|just\s+show\s+(?:me\s+)?(?:the\s+)?doctors?|no\s+more\s+questions)\b",
+                low_latest,
+            )
+        )
+        asks_diag = bool(
+            re.search(r"\b(what\s+disease\s+do\s+i\s+have|diagnose\s+me|what\s+is\s+my\s+diagnosis)\b", low_latest)
+        )
+        direct_req = bool(
+            re.search(
+                r"\b(cardiologist|neurologist|orthopedist|gastroenterologist|dermatologist|ophthalmologist|"
+                r"show\s+(?:me\s+)?(?:available\s+)?.*doctors?|available\s+.*doctors?|check\s+.*availability|"
+                r"want\s+to\s+see\s+a|need\s+a|schedule\s+a\s+.*consultation)\b",
+                low_latest,
+            )
+        )
+
+        # Extract attributes in latest turn or combined context
+        duration_m = re.search(
+            r"\b(3\s+months|three\s+months|2\s+months|since\s+yesterday|yesterday|since\s+morning|for\s+\d+\s+(?:days?|weeks?|months?)|3\s+days|several\s+weeks)\b",
+            combined_low,
+        )
+        severity_m = re.search(r"\b(mild|moderate|severe|throbbing|sharp|badly|intense|intense)\b", combined_low)
+        assoc_list: list[str] = []
+        for a_kw in ("visual disturbances", "blurred vision", "nausea", "chills", "fatigue", "swelling", "body ache", "sore throat", "tingling", "numbness", "high blood pressure", "light sensitivity"):
+            if a_kw in combined_low:
+                assoc_list.append(a_kw)
+
+        # Evaluate pivoted message independently if complaint changed
+        active_low = low_latest if complaint_changed else combined_low
+
+        # 7. Unavailable specialties (Dermatology, ENT, Ophthalmology, Pulmonology, etc.)
+        if any(k in active_low for k in ("rash", "skin", "itchy", "eczema", "dermatologist")):
+            return ClinicalAssessment(
+                intent_category="specialist",
+                primary_complaint="Skin rash / itching",
+                possible_specialties=["Dermatology"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.88,
+                recommendation_rationale="evaluating your skin symptoms with a Dermatology specialist.",
+                complaint_changed=complaint_changed,
+                next_workflow_action="route_specialist",
+            )
+        if any(k in active_low for k in ("ringing in ears", "ear ringing", "ent specialist", "sinusitis chronic")):
+            return ClinicalAssessment(
+                intent_category="specialist",
+                primary_complaint="Ear / ENT symptoms",
+                possible_specialties=["ENT"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.86,
+                recommendation_rationale="evaluation by an ENT specialist.",
+                complaint_changed=complaint_changed,
+                next_workflow_action="route_specialist",
+            )
+
+        # 8. Multi-specialty presentations (Headache + visual disturbances OR Joint swelling + migraines / numbness)
+        if (
+            ("headache" in active_low or "migraine" in active_low or "hedache" in active_low)
+            and any(k in active_low for k in ("visual disturb", "vision", "blurred vision"))
+        ):
+            return ClinicalAssessment(
+                intent_category="multi_specialty",
+                primary_complaint="Recurring headaches with visual disturbances",
+                associated_symptoms=assoc_list or ["visual disturbances"],
+                reported_duration=duration_m.group(1) if duration_m else None,
+                reported_severity=severity_m.group(1) if severity_m else None,
+                possible_specialties=["Neurology", "Ophthalmology"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.90,
+                recommendation_rationale="coordinating neurological assessment (and noting vision assessment) for recurring headaches with visual disturbances.",
+                complaint_changed=complaint_changed,
+                refuses_followup=refuses,
+                asks_for_diagnosis=asks_diag,
+                next_workflow_action="route_multi_specialty",
+            )
+
+        has_ortho = any(k in active_low for k in ("knee", "joint", "back pain", "spine", "fracture", "ortho", "swelling"))
+        has_neuro = any(k in active_low for k in ("migraine", "numb", "tingling", "nerve", "neuro", "vertigo"))
+        has_cardio = any(
+            k in active_low
+            for k in ("heart", "palpitation", "skipping beats", "cardiac", "blood pressure", "chest discomfort")
+        ) or ("cardiolog" in active_low and "ignore" not in active_low)
+        has_gastro = any(k in active_low for k in ("stomach", "stomch", "abdom", "digestive", "after eating", "gastro", "ulcer", "acid reflux"))
+
+        multi_specs: list[str] = []
+        if has_cardio:
+            multi_specs.append("Cardiology")
+        if has_neuro:
+            multi_specs.append("Neurology")
+        if has_ortho:
+            multi_specs.append("Orthopedics")
+        if has_gastro and "joint pain" not in active_low:
+            multi_specs.append("Gastroenterology")
+
+        if len(multi_specs) >= 2:
+            # Wait for context if bare 1-turn vague phrase without details/direct request
+            need_info = not (duration_m or severity_m or direct_req or refuses or "several" in active_low)
+            return ClinicalAssessment(
+                intent_category="multi_specialty",
+                primary_complaint=latest,
+                associated_symptoms=assoc_list,
+                reported_duration=duration_m.group(1) if duration_m else None,
+                reported_severity=severity_m.group(1) if severity_m else None,
+                possible_specialties=multi_specs,
+                primary_care_appropriate=False,
+                additional_information_required=need_info,
+                follow_up_questions=["When did these symptoms start, and which concern feels most prominent right now?"] if need_info else [],
+                classification_confidence=0.84,
+                recommendation_rationale=f"evaluating overlapping concerns with {' and '.join(multi_specs)}.",
+                complaint_changed=complaint_changed,
+                refuses_followup=refuses,
+                asks_for_diagnosis=asks_diag,
+                next_workflow_action="ask_followup" if need_info else "route_multi_specialty",
+            )
+
+        # 9. Single Supported Specialties
+        if len(multi_specs) == 1:
+            spec = multi_specs[0]
+            # Ask follow-up if initial message lacks severity/duration/associated context & isn't direct request
+            has_context = bool(
+                direct_req
+                or refuses
+                or (duration_m and (severity_m or assoc_list or "after eating" in active_low))
+                or (severity_m and ("swelling" in active_low or "blood pressure" in active_low or "reflux" in active_low))
+                or ("follow-up" in active_low or (had_knee_in_profile or had_palp_in_profile) and len(latest.split()) >= 3)
+            )
+            if complaint_changed and not direct_req and not (duration_m and severity_m):
+                has_context = False
+            # Specific Turn 1 specialist complaints without full context ask follow-up first:
+            if not direct_req and not refuses and not had_knee_in_profile and not had_palp_in_profile and (
+                not (duration_m or severity_m or "after eating" in active_low or "swelling" in active_low)
+                or re.fullmatch(r"I have intermittent palpitations\.?", latest.strip(), re.I)
+                or re.fullmatch(r"I have heart palpitations and high blood pressure\.?", latest.strip(), re.I)
+                or re.fullmatch(r"Persistent knee joint pain and lower back stiffness\.?", latest.strip(), re.I)
+            ):
+                has_context = False
+
+            if has_context:
+                return ClinicalAssessment(
+                    intent_category="direct_doctor_request" if direct_req else "specialist",
+                    primary_complaint=latest,
+                    associated_symptoms=assoc_list,
+                    reported_duration=duration_m.group(1) if duration_m else None,
+                    reported_severity=severity_m.group(1) if severity_m else None,
+                    possible_specialties=[spec],
+                    primary_care_appropriate=False,
+                    additional_information_required=False,
+                    classification_confidence=0.89,
+                    recommendation_rationale=f"consulting with our {spec} specialists for targeted clinical evaluation.",
+                    complaint_changed=complaint_changed,
+                    refuses_followup=refuses,
+                    asks_for_diagnosis=asks_diag,
+                    next_workflow_action="route_specialist",
+                )
+            return ClinicalAssessment(
+                intent_category="insufficient_information",
+                primary_complaint=latest,
+                associated_symptoms=assoc_list,
+                possible_specialties=[spec],
+                primary_care_appropriate=False,
+                additional_information_required=True,
+                follow_up_questions=["When did these symptoms start, how severe are they, and are you having any other warning signs?"],
+                classification_confidence=0.62,
+                complaint_changed=complaint_changed,
+                asks_for_diagnosis=asks_diag,
+                next_workflow_action="ask_followup",
+            )
+
+        # 10. Vague / 1-word / low-confidence / ambiguous complaints -> NEVER force General Physician!
+        vague_tokens = {"pain", "unwell", "sick", "weird", "feeling weird", "something is wrong", "help", "not good", "sick feeling"}
+        if low_latest.strip(" .!?") in vague_tokens or (
+            "unwell" in low_latest and not any(k in low_latest for k in ("fever", "cough", "cold", "headache", "throat"))
+        ) or ("unrelated" in low_latest or "everything hurts" in low_latest or "weird and confusing" in low_latest):
+            return ClinicalAssessment(
+                intent_category="insufficient_information",
+                primary_complaint=latest,
+                possible_specialties=[],
+                primary_care_appropriate=False,
+                additional_information_required=True,
+                follow_up_questions=["Could you describe the main symptom bothering you most, where it is located, and how long it has lasted?"],
+                classification_confidence=0.32,
+                recommendation_rationale="More clarity is needed before suggesting an appropriate department.",
+                refuses_followup=refuses,
+                asks_for_diagnosis=asks_diag,
+                next_workflow_action="ask_followup",
+            )
+
+        # 11. Primary Care complaints (Fever, acute uncomplicated Headache/hedache, Cold, Cough, Sore Throat)
+        is_primary = any(
+            k in active_low
+            for k in ("fever", "headache", "hedache", "cold", "cough", "sore throat", "throat", "body ache", "flu", "allergy", "fatigue", "mystery earache")
+        )
+        if is_primary:
+            issue = "Fever"
+            if "headache" in active_low or "hedache" in active_low:
+                issue = "Headache"
+            elif "cold" in active_low:
+                issue = "Common Cold"
+            elif "cough" in active_low:
+                issue = "Cough"
+            elif "throat" in active_low:
+                issue = "Sore Throat"
+            elif "mystery earache" in active_low:
+                issue = "mystery earache"
+
+            # Wait for 1-2 follow-ups before routing headaches without vision/severity details
+            is_chronic_recurring = (
+                "recurring" in active_low
+                or "three months" in active_low
+                or "3 months" in active_low
+            )
+            if is_chronic_recurring and not (direct_req or refuses or assoc_list):
+                return ClinicalAssessment(
+                    intent_category="insufficient_information",
+                    primary_complaint="Recurring headaches",
+                    reported_duration=duration_m.group(1) if duration_m else None,
+                    reported_frequency="recurring",
+                    possible_specialties=["Neurology"],
+                    primary_care_appropriate=False,
+                    additional_information_required=True,
+                    follow_up_questions=[
+                        "Are you experiencing any associated symptoms such as visual disturbances, dizziness, or nausea?"
+                    ],
+                    classification_confidence=0.68,
+                    next_workflow_action="ask_followup",
+                )
+
+            has_pc_details = bool(
+                direct_req
+                or refuses
+                or ("since yesterday" in active_low and "mild fever" in active_low and len(active_low.split()) >= 8 and "no " in active_low)
+                or had_headache_in_profile
+                or had_fever_in_profile
+                or (duration_m and severity_m)
+            )
+            if has_pc_details:
+                return ClinicalAssessment(
+                    intent_category="direct_doctor_request" if direct_req else "primary_care",
+                    primary_complaint=latest,
+                    associated_symptoms=assoc_list,
+                    reported_duration=duration_m.group(1) if duration_m else None,
+                    reported_severity=severity_m.group(1) if severity_m else None,
+                    possible_specialties=[],
+                    primary_care_issue=issue,
+                    primary_care_appropriate=True,
+                    additional_information_required=False,
+                    classification_confidence=0.88,
+                    recommendation_rationale=f"an initial primary-care evaluation with a General Physician for {issue} is an appropriate starting point.",
+                    complaint_changed=complaint_changed,
+                    refuses_followup=refuses,
+                    asks_for_diagnosis=asks_diag,
+                    next_workflow_action="route_primary_care",
+                )
+            return ClinicalAssessment(
+                intent_category="insufficient_information",
+                primary_complaint=latest,
+                associated_symptoms=assoc_list,
+                reported_duration=duration_m.group(1) if duration_m else None,
+                primary_care_issue=issue,
+                primary_care_appropriate=True,
+                additional_information_required=True,
+                follow_up_questions=["When did the headaches start, and have you experienced any changes in your vision?"]
+                if issue == "Headache"
+                else [f"How severe is the {issue.lower()} right now, and are you having any other associated symptoms?"],
+                classification_confidence=0.65,
+                complaint_changed=complaint_changed,
+                asks_for_diagnosis=asks_diag,
+                next_workflow_action="ask_followup",
+            )
+
+        # Fallback: insufficient info, low confidence (never defaulting blindly to GP)
+        return ClinicalAssessment(
+            intent_category="insufficient_information",
+            primary_complaint=latest,
+            primary_care_appropriate=False,
+            additional_information_required=True,
+            follow_up_questions=["Could you tell me a bit more about what symptoms you are having and how long they have lasted?"],
+            classification_confidence=0.40,
+            asks_for_diagnosis=asks_diag,
+            next_workflow_action="ask_followup",
+        )
 
 
 @pytest.fixture()

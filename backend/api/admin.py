@@ -10,12 +10,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
 from backend.api.schemas import (
-    AIUsageLogOut,
     AdminAppointmentCreate,
     AdminAppointmentUpdate,
     AdminAuditOut,
     AdminPatientCreate,
     AdminPatientUpdate,
+    AIUsageLogOut,
     AppointmentOut,
     GeneralPhysicianPayload,
     PatientOut,
@@ -140,6 +140,7 @@ async def admin_create_appointment(
                 emergency_contact=payload.emergency_contact,
                 patient_id=payload.patient_id,
                 status=payload.status,
+                enforce_window=False,
             )
             await crud.record_admin_audit(
                 db,
@@ -177,7 +178,9 @@ async def admin_update_appointment(
         )
     try:
         async with db_manager.session_factory() as db:
-            appt = await crud.update_appointment(db, appointment_id, updates)
+            appt = await crud.update_appointment(
+                db, appointment_id, updates, enforce_window=False
+            )
     except crud.NotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except crud.SlotConflictError as exc:

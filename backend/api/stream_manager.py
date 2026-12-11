@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -43,10 +44,18 @@ class ActiveGeneration:
 class StreamSessionManager:
     """Manages active SSE streaming generations per patient session."""
 
+    MAX_LAST_STATUS_ENTRIES = 2000
+
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._active: dict[str, ActiveGeneration] = {}
-        self._last_status: dict[str, dict[str, Any]] = {}
+        self._last_status: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def _record_last_status(self, session_id: str, payload: dict[str, Any]) -> None:
+        self._last_status[session_id] = payload
+        self._last_status.move_to_end(session_id)
+        while len(self._last_status) > self.MAX_LAST_STATUS_ENTRIES:
+            self._last_status.popitem(last=False)
 
     async def start(self, session_id: str) -> ActiveGeneration:
         async with self._lock:
@@ -57,11 +66,14 @@ class StreamSessionManager:
                 )
             gen = ActiveGeneration(session_id=session_id)
             self._active[session_id] = gen
-            self._last_status[session_id] = {
-                "session_id": session_id,
-                "generation_id": gen.generation_id,
-                "status": gen.status,
-            }
+            self._record_last_status(
+                session_id,
+                {
+                    "session_id": session_id,
+                    "generation_id": gen.generation_id,
+                    "status": gen.status,
+                },
+            )
             return gen
 
     async def attach_task(self, session_id: str, generation_id: str, task: asyncio.Task[Any]) -> None:
@@ -117,11 +129,14 @@ class StreamSessionManager:
             if gen.status in {"GENERATING", "CANCELLING"}:
                 gen.status = "CANCELLING"
                 gen.cancel_event.set()
-                self._last_status[session_id] = {
-                    "session_id": session_id,
-                    "generation_id": gen.generation_id,
-                    "status": "CANCELLING",
-                }
+                self._record_last_status(
+                    session_id,
+                    {
+                        "session_id": session_id,
+                        "generation_id": gen.generation_id,
+                        "status": "CANCELLING",
+                    },
+                )
                 if gen.task and not gen.task.done():
                     gen.task.cancel()
 
@@ -141,11 +156,14 @@ class StreamSessionManager:
             if gen and gen.generation_id == generation_id:
                 gen.status = final_status
                 self._active.pop(session_id, None)
-                self._last_status[session_id] = {
-                    "session_id": session_id,
-                    "generation_id": generation_id,
-                    "status": final_status,
-                }
+                self._record_last_status(
+                    session_id,
+                    {
+                        "session_id": session_id,
+                        "generation_id": generation_id,
+                        "status": final_status,
+                    },
+                )
 
     async def get_status(self, session_id: str) -> dict[str, Any]:
         async with self._lock:

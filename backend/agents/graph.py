@@ -25,6 +25,8 @@ def _route_after_emergency(state: HospitalAgentState) -> str:
 
 
 def _route_after_agent1(state: HospitalAgentState) -> str:
+    if state.get("emergency_flag"):
+        return END
     route = state.get("next_route")
     if route in {"agent2a_specialist", "agent2b_general", "agent3_coordinator"}:
         return route
@@ -48,7 +50,9 @@ def build_hospital_graph(
     graph = StateGraph(HospitalAgentState)
 
     async def _node_agent1(state: HospitalAgentState) -> dict[str, Any]:
-        return await agent1_orchestrator_node(state, llm_provider=llm_provider)
+        return await agent1_orchestrator_node(
+            state, llm_provider=llm_provider, mcp_client=mcp_client
+        )
 
     async def _node_agent2a(
         state: HospitalAgentState, config: RunnableConfig
@@ -87,6 +91,7 @@ def build_hospital_graph(
         "agent1_orchestrator",
         _route_after_agent1,
         {
+            END: END,
             "agent2a_specialist": "agent2a_specialist",
             "agent2b_general": "agent2b_general",
             "agent3_coordinator": "agent3_coordinator",

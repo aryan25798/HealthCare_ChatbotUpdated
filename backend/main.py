@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import secrets
 from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from sqlalchemy import text
 
 from backend.agents.graph import build_hospital_graph
 from backend.api import admin as admin_router
@@ -21,7 +23,7 @@ from backend.config import Settings, get_settings
 from backend.database.session import DatabaseManager
 from backend.llm_provider import DualLLMProvider, LLMConfigurationError
 from backend.mcp_client import MCPClientManager, MCPServiceError
-from backend.security import SecurityAndRateLimitMiddleware
+from backend.security import SecurityAndRateLimitMiddleware, SlidingWindowTracker
 from scripts.seed_hospital_data import seed_all
 
 
@@ -98,6 +100,8 @@ def create_app(
         version="1.0.0",
         lifespan=lifespan,
     )
+    app.state.rate_limiter = SlidingWindowTracker()
+    app.state.admin_fail_tracker = SlidingWindowTracker()
 
     app.add_middleware(SecurityAndRateLimitMiddleware)
     app.add_middleware(
@@ -116,9 +120,67 @@ def create_app(
     async def health() -> dict[str, Any]:
         return {"status": "ok"}
 
+    @app.get("/api/ready")
+    async def readiness(request: Request) -> JSONResponse:
+        db_ok = False
+        mcp_spec_ok = False
+        mcp_gen_ok = False
+
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        if db_mgr is not None:
+            try:
+                async with db_mgr.session_factory() as db:
+                    await db.execute(text("SELECT 1"))
+                db_ok = True
+            except Exception:
+                db_ok = False
+
+        mcp = getattr(request.app.state, "mcp_client", None)
+        if mcp is not None:
+            try:
+                res1 = await mcp.specialist_health()
+                mcp_spec_ok = res1.get("status") == "healthy"
+            except MCPServiceError:
+                mcp_spec_ok = False
+            try:
+                res2 = await mcp.general_health()
+                mcp_gen_ok = (
+                    res2.get("status") == "healthy" and not bool(res2.get("degraded"))
+                )
+            except MCPServiceError:
+                mcp_gen_ok = False
+
+        ready = db_ok and mcp_spec_ok and mcp_gen_ok
+        code = status.HTTP_200_OK if ready else status.HTTP_503_SERVICE_UNAVAILABLE
+        return JSONResponse(
+            status_code=code,
+            content={
+                "status": "ready" if ready else "not_ready",
+                "checks": {
+                    "database": db_ok,
+                    "mcp_specialist": mcp_spec_ok,
+                    "mcp_general": mcp_gen_ok,
+                },
+            },
+        )
+
     @app.get("/api/system/status")
     async def system_status(request: Request) -> dict[str, Any]:
         active_cfg = request.app.state.settings
+        provided_key = request.headers.get("X-Admin-Key", "")
+        is_admin = bool(
+            active_cfg.admin_secret_key
+            and provided_key
+            and secrets.compare_digest(provided_key, active_cfg.admin_secret_key)
+        )
+        base_info: dict[str, Any] = {
+            "hospital_name": active_cfg.hospital_name,
+            "emergency_phone": active_cfg.hospital_emergency_phone,
+            "desk_phone": active_cfg.hospital_desk_phone,
+        }
+        if not is_admin:
+            return base_info
+
         llm = request.app.state.llm_provider
         mcp = request.app.state.mcp_client
 
@@ -136,9 +198,7 @@ def create_app(
             pass
 
         return {
-            "hospital_name": active_cfg.hospital_name,
-            "emergency_phone": active_cfg.hospital_emergency_phone,
-            "desk_phone": active_cfg.hospital_desk_phone,
+            **base_info,
             "llm": llm.get_status() if llm else {"configured": False},
             "mcp_servers": {
                 "specialist_sql": mcp_spec_ok,
@@ -148,6 +208,7 @@ def create_app(
 
     # Serve built React Vite SPA in production (single-port deployment)
     dist_dir = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+    dist_resolved = dist_dir.resolve()
     assets_dir = dist_dir / "assets"
     if assets_dir.exists():
         app.mount(
@@ -162,11 +223,17 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND, detail="API route not found."
             )
-        index_file = dist_dir / "index.html"
+        index_file = dist_resolved / "index.html"
         if index_file.exists():
-            candidate = dist_dir / full_path
-            if full_path and candidate.is_file():
-                return FileResponse(str(candidate))
+            if full_path:
+                cand_resolved = (dist_resolved / full_path).resolve()
+                if not cand_resolved.is_relative_to(dist_resolved):
+                    raise HTTPException(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        detail="Invalid asset path.",
+                    )
+                if cand_resolved.is_file():
+                    return FileResponse(str(cand_resolved))
             return FileResponse(str(index_file))
         return {
             "message": "Backend API running. Build frontend (`npm run build`) or run Vite dev server on :5173."

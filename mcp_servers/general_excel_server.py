@@ -86,7 +86,9 @@ class ExcelRosterStore:
         self._rows: list[dict[str, Any]] = []
         self._last_sig: tuple[int, int] | None = None
         self._reload_count: int = 0
-        self._observer: Observer | None = None
+        self._degraded: bool = False
+        self._last_error: str | None = None
+        self._observer: Any = None
         self._ensure_file_exists()
         self.reload(force=True)
 
@@ -163,14 +165,29 @@ class ExcelRosterStore:
                 tmp_path.unlink(missing_ok=True)
 
     def reload(self, force: bool = False) -> bool:
-        """Reload rows from disk if mtime_ns/size changed or force=True."""
+        """Reload rows from disk if mtime_ns/size changed or force=True.
+
+        If the workbook is corrupted mid-edit on disk, preserve the last-known-good
+        in-memory roster and mark health degraded instead of crashing live lookups.
+        """
         with self._lock:
             sig = self._get_file_signature()
             if not force and sig == self._last_sig:
                 return False
-            self._rows = self._load_from_disk()
+            try:
+                loaded = self._load_from_disk()
+            except Exception as exc:
+                self._degraded = True
+                self._last_error = f"{type(exc).__name__}: {exc}"
+                self._last_sig = sig
+                if self._rows:
+                    return False
+                raise
+            self._rows = loaded
             self._last_sig = self._get_file_signature()
             self._reload_count += 1
+            self._degraded = False
+            self._last_error = None
             return True
 
     def start_watcher(self) -> None:
@@ -383,7 +400,9 @@ class ExcelRosterStore:
             self.reload(force=False)
             issues = sorted({r["issue_name"] for r in self._rows})
             return {
-                "status": "healthy",
+                "status": "degraded" if self._degraded else "healthy",
+                "degraded": self._degraded,
+                "last_error": self._last_error,
                 "service": "GeneralExcelService",
                 "excel_path": str(self.excel_path),
                 "total_general_physicians": len(self._rows),
@@ -472,6 +491,15 @@ def create_mcp_server(
     def delete_general_physician(row_id: int) -> dict[str, Any]:
         """Delete a general physician entry from general_physicians.xlsx and reload live."""
         return get_store().delete_physician(row_id=row_id)
+
+    @mcp.tool()
+    def list_supported_issues() -> dict[str, Any]:
+        """Return live unique general primary-care issue categories and doctor counts from Excel."""
+        res = get_store().list_all(page=1, page_size=1)
+        return {
+            "issues": res.get("issues", []),
+            "counts": res.get("breakdown", {}),
+        }
 
     @mcp.tool()
     def health_check() -> dict[str, Any]:

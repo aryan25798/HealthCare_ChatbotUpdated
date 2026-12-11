@@ -27,10 +27,10 @@ _SYSTEM_PROMPT = (
 def _build_clinical_query(state: HospitalAgentState) -> str:
     chief = (state.get("chief_complaint") or "").strip()
     user_input = (state.get("user_input") or "").strip()
-    ctx = state.get("clinical_context") or {}
+    profile = state.get("clinical_profile") or state.get("clinical_context") or {}
     parts = [p for p in (chief, user_input) if p]
-    if ctx:
-        ctx_str = ", ".join(f"{k}: {v}" for k, v in ctx.items() if v)
+    if profile:
+        ctx_str = ", ".join(f"{k}: {v}" for k, v in profile.items() if v)
         if ctx_str:
             parts.append(f"Context: {ctx_str}")
     return redact_pii(" | ".join(dict.fromkeys(parts)))
@@ -53,35 +53,40 @@ async def agent2b_general_node(
 
     clinical_query = _build_clinical_query(state)
     hop_count = int(state.get("hop_count") or 0)
+    assessment = state.get("clinical_assessment") or {}
+    preset_issue = (assessment.get("primary_care_issue") or "").strip()
 
     telemetry_updates: dict[str, Any] = {}
-    try:
-        res = await llm_provider.ainvoke_structured(
-            GeneralIssueDecision,
-            [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=clinical_query)],
-        )
-        issue_query = (res.value.issue_query or clinical_query).strip()
-        telemetry_updates = {
-            "llm_provider": res.llm_provider,
-            "llm_model": res.llm_model,
-            "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
-            "completion_tokens": int(state.get("completion_tokens") or 0)
-            + res.completion_tokens,
-            "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
-            "estimated_cost_usd": round(
-                float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
-                6,
-            ),
-            "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
-        }
-    except Exception:
-        issue_query = (state.get("chief_complaint") or state.get("user_input") or "").strip()
+    if preset_issue:
+        issue_query = preset_issue
+    else:
+        try:
+            res = await llm_provider.ainvoke_structured(
+                GeneralIssueDecision,
+                [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=clinical_query)],
+            )
+            issue_query = (res.value.issue_query or clinical_query).strip()
+            telemetry_updates = {
+                "llm_provider": res.llm_provider,
+                "llm_model": res.llm_model,
+                "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
+                "completion_tokens": int(state.get("completion_tokens") or 0)
+                + res.completion_tokens,
+                "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
+                "estimated_cost_usd": round(
+                    float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
+                    6,
+                ),
+                "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
+            }
+        except Exception:
+            issue_query = (state.get("chief_complaint") or state.get("user_input") or "").strip()
 
     if cancel_event and cancel_event.is_set():
         raise asyncio.CancelledError("Generation stopped prior to general physician lookup.")
 
     if status_callback:
-        await status_callback("checking_physicians", "Checking available physicians...")
+        await status_callback("checking_physicians", "Checking available General Physicians...")
 
     try:
         mcp_result = await mcp_client.get_general_physicians(issue_query)
@@ -111,6 +116,7 @@ async def agent2b_general_node(
     return {
         "speciality_or_issue": mcp_result.get("issue_name") or issue_query,
         "care_type": "General",
+        "care_pathway": "primary_care",
         "workflow_stage": "DOCTOR_DISCOVERY",
         "response_type": "doctor_results",
         "mcp_server_used": "mcp_general_excel",

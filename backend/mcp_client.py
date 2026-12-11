@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
 
 from mcp import ClientSession
@@ -58,6 +59,8 @@ class MCPClientManager:
         self.specialist_url = specialist_url
         self.general_url = general_url
         self.call_timeout = call_timeout
+        self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
+        self._cache_ttl = 30.0
 
     async def _call_tool(
         self, server_url: str, tool_name: str, arguments: dict[str, Any] | None = None
@@ -89,6 +92,29 @@ class MCPClientManager:
             self.specialist_url,
             "get_specialists_and_guidance",
             {"speciality_name": speciality_name},
+        )
+
+    async def list_supported_specialties(self, use_cache: bool = True) -> dict[str, Any]:
+        now = time.monotonic()
+        cached = self._cache.get("specialties")
+        if use_cache and cached and (now - cached[0]) < self._cache_ttl:
+            return cached[1]
+        res = await self._call_tool(
+            self.specialist_url, "list_supported_specialties", {}
+        )
+        self._cache["specialties"] = (now, res)
+        return res
+
+    async def search_specialists_by_specialties(
+        self, speciality_names: list[str], limit_per_specialty: int = 25
+    ) -> dict[str, Any]:
+        return await self._call_tool(
+            self.specialist_url,
+            "search_specialists_by_specialties",
+            {
+                "speciality_names": speciality_names,
+                "limit_per_specialty": limit_per_specialty,
+            },
         )
 
     async def list_all_specialists(
@@ -161,6 +187,15 @@ class MCPClientManager:
             "get_general_physicians",
             {"issue_or_symptom": issue_or_symptom},
         )
+
+    async def list_supported_issues(self, use_cache: bool = True) -> dict[str, Any]:
+        now = time.monotonic()
+        cached = self._cache.get("general_issues")
+        if use_cache and cached and (now - cached[0]) < self._cache_ttl:
+            return cached[1]
+        res = await self._call_tool(self.general_url, "list_supported_issues", {})
+        self._cache["general_issues"] = (now, res)
+        return res
 
     async def list_all_general_physicians(
         self,

@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 
 from backend.config import get_settings
 from backend.main import create_app
 from backend.mcp_client import MCPClientManager
-from httpx import ASGITransport, AsyncClient
 
 
 @pytest.mark.asyncio

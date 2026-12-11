@@ -16,13 +16,17 @@ from backend.config import get_settings
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s\-()]{7,16}\d)(?!\d)")
+_SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
+_NATIONAL_ID_RE = re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b")
 
 
 def redact_pii(text: str) -> str:
-    """Mask emails and phone numbers before writing diagnostic logs."""
+    """Mask emails, phone numbers, SSNs, and 12-digit national IDs before diagnostic logging."""
     if not text:
         return ""
     masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    masked = _SSN_RE.sub("[REDACTED_SSN]", masked)
+    masked = _NATIONAL_ID_RE.sub("[REDACTED_ID]", masked)
     masked = _PHONE_RE.sub("[REDACTED_PHONE]", masked)
     return masked
 
@@ -46,6 +50,14 @@ class SlidingWindowTracker:
             q = self._events[key]
             while q and q[0] < cutoff:
                 q.popleft()
+            if len(self._events) > 2000:
+                stale_keys = [
+                    k
+                    for k, events in self._events.items()
+                    if not events or events[-1] < cutoff
+                ]
+                for stale in stale_keys:
+                    self._events.pop(stale, None)
             if len(q) >= limit:
                 return False
             q.append(now)
@@ -76,9 +88,10 @@ _ADMIN_FAIL_TRACKER = SlidingWindowTracker()
 
 
 def _extract_client_ip(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    if get_settings().trust_proxy_headers:
+        forwarded = request.headers.get("x-forwarded-for", "").strip()
+        if forwarded:
+            return forwarded.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
 
 
@@ -90,7 +103,8 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         if path.startswith("/api/") and path != "/api/health":
             settings = get_settings()
             client_ip = _extract_client_ip(request)
-            allowed = _GLOBAL_RATE_LIMITER.check_and_record(
+            limiter = getattr(request.app.state, "rate_limiter", None) or _GLOBAL_RATE_LIMITER
+            allowed = limiter.check_and_record(
                 f"api:{client_ip}", settings.rate_limit_per_minute, 60.0
             )
             if not allowed:
@@ -105,6 +119,14 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        response.headers.setdefault(
+            "Permissions-Policy",
+            "camera=(), microphone=(), geolocation=(), payment=()",
+        )
+        response.headers.setdefault(
+            "Content-Security-Policy",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+        )
         return response
 
 
@@ -123,8 +145,11 @@ async def verify_admin_key(
         )
 
     client_ip = _extract_client_ip(request)
+    fail_tracker = (
+        getattr(request.app.state, "admin_fail_tracker", None) or _ADMIN_FAIL_TRACKER
+    )
     if (
-        _ADMIN_FAIL_TRACKER.count(f"admin_fail:{client_ip}", 60.0)
+        fail_tracker.count(f"admin_fail:{client_ip}", 60.0)
         >= settings.admin_auth_max_failures_per_minute
     ):
         raise HTTPException(
@@ -139,7 +164,7 @@ async def verify_admin_key(
     if not provided or not hmac.compare_digest(
         provided.encode("utf-8"), configured_secret.encode("utf-8")
     ):
-        _ADMIN_FAIL_TRACKER.record_only(f"admin_fail:{client_ip}", 60.0)
+        fail_tracker.record_only(f"admin_fail:{client_ip}", 60.0)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing Hospital Admin Access Key.",

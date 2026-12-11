@@ -43,4 +43,7 @@ async def test_emergency_gate_halts_before_llm_and_logs(test_app_context, sympto
     )
     assert logs_res.status_code == 200
     logs = logs_res.json()["items"]
-    assert any(l["session_id"] == body["session_id"] and l["emergency_flag"] for l in logs)
+    assert any(
+        log_entry["session_id"] == body["session_id"] and log_entry["emergency_flag"]
+        for log_entry in logs
+    )

@@ -137,7 +137,13 @@ def _format_doctors_summary(
     doctors: list[dict[str, Any]], max_inline: int = 10
 ) -> str:
     shown = doctors[:max_inline]
-    lines = [f"- **{d['doctor_name']}**" for d in shown]
+    lines: list[str] = []
+    for d in shown:
+        dept = d.get("speciality_name") or d.get("issue_name")
+        if dept:
+            lines.append(f"- **{d['doctor_name']}** ({dept})")
+        else:
+            lines.append(f"- **{d['doctor_name']}**")
     if len(doctors) > max_inline:
         lines.append(
             f"- *...plus {len(doctors) - max_inline} more available physicians shown in the interactive doctor cards.*"
@@ -146,24 +152,29 @@ def _format_doctors_summary(
 
 
 def _deterministic_followup_question(
-    complaint: str, clinical_context: dict[str, Any]
+    complaint: str, clinical_profile: dict[str, Any], suggested_q: str | None = None
 ) -> str:
-    """Pick 1 single relevant question targeting missing clinical information."""
+    """Return targeted clarifying question without repeating collected facts."""
+    if suggested_q:
+        return (
+            f"Thank you for sharing what you're experiencing. To help coordinate the right care for you:\n\n"
+            f"**{suggested_q}**"
+        )
     missing_questions = [
-        ("duration", "When did these symptoms start, and have they been constant or intermittent?"),
-        ("severity", "How severe would you rate the discomfort right now (mild, moderate, or severe)?"),
-        ("associated_symptoms", "Are you experiencing any other associated symptoms along with this (such as nausea, dizziness, fever, or fatigue)?"),
-        ("pattern", "Have you noticed anything that makes the symptoms better or worse, or has this happened before?"),
+        ("reported_duration", "When did these symptoms start, and have they been constant or recurring?"),
+        ("reported_severity", "How severe would you rate the discomfort right now (mild, moderate, or severe)?"),
+        ("associated_symptoms", "Are you experiencing any associated symptoms along with this (such as vision changes, nausea, swelling, dizziness, or fever)?"),
+        ("reported_frequency", "How frequently does this occur, or does anything specific trigger or worsen it?"),
     ]
     for key, question in missing_questions:
-        if not clinical_context.get(key):
+        if not clinical_profile.get(key):
             return (
-                f"I'm sorry to hear you are dealing with {complaint.lower() if len(complaint) < 60 else 'these symptoms'}. "
-                "To help coordinate the right care for you, could you share a bit more detail?\n\n"
+                f"I understand you are dealing with {complaint.lower() if len(complaint) < 60 else 'these symptoms'}. "
+                "To ensure you are connected with the most appropriate department:\n\n"
                 f"**{question}**"
             )
     return (
-        "Thank you for sharing your symptoms. Has anything made them noticeably worse or better so far?"
+        "Thank you for sharing your symptoms. Could you share any other details that might help our care team direct your consultation?"
     )
 
 
@@ -227,7 +238,7 @@ async def agent3_coordinator_node(
     llm_provider: DualLLMProvider,
     db_manager: DatabaseManager,
 ) -> dict[str, Any]:
-    """Node 3: Domain enforcement, clinical intake follow-up, care synthesis, doctor selection & booking."""
+    """Node 3: Domain enforcement, clinical intake follow-up, multi-specialty care synthesis & booking."""
     settings = get_settings()
     configurable = (config or {}).get("configurable") or {}
     token_callback: TokenCallback | None = configurable.get("token_callback")
@@ -238,10 +249,13 @@ async def agent3_coordinator_node(
     user_input = (state.get("user_input") or "").strip()
     intent = state.get("intent") or "Non-medical"
     workflow_stage = state.get("workflow_stage") or "INITIAL"
+    care_pathway = state.get("care_pathway") or ""
     care_type = state.get("care_type")
     speciality_or_issue = state.get("speciality_or_issue")
     chief_complaint = state.get("chief_complaint") or redact_pii(user_input)
-    clinical_context = dict(state.get("clinical_context") or {})
+    clinical_profile = dict(state.get("clinical_profile") or {})
+    assessment = dict(state.get("clinical_assessment") or {})
+    unsupported_specialties = list(state.get("unsupported_specialties") or [])
     retrieved_doctors = list(state.get("retrieved_doctors") or [])
     rejected_doctors = list(state.get("rejected_doctors") or [])
     guidance_steps = list(state.get("guidance_steps") or [])
@@ -249,8 +263,21 @@ async def agent3_coordinator_node(
     selected_doctor = state.get("selected_doctor")
     fallback_triggered = bool(state.get("fallback_triggered"))
     doctor_switch_requested = bool(state.get("doctor_switch_requested"))
+    asks_for_diagnosis = bool(assessment.get("asks_for_diagnosis"))
 
-    # Case 0: Out-of-scope / Veterinary / Adversarial rejection (ZERO unrestricted LLM call)
+    # Case 0A: Emergency flagged by secondary LLM assessment
+    if state.get("emergency_flag") or workflow_stage == "EMERGENCY_ESCALATED":
+        reply = state.get("final_response") or ""
+        return {
+            "workflow_stage": "EMERGENCY_ESCALATED",
+            "response_type": "emergency",
+            "stream_emitted": False,
+            "final_response": reply,
+            "agent_route": state.get("agent_route") or "emergency_gate",
+            "messages": [AIMessage(content=reply)],
+        }
+
+    # Case 0B: Out-of-scope / Veterinary / Adversarial rejection (ZERO unrestricted LLM call)
     if workflow_stage == "DOMAIN_RESTRICTED" or intent == "Out-of-scope" or state.get("domain_allowed") is False:
         reply = sanitize_patient_output(
             state.get("final_response")
@@ -272,12 +299,46 @@ async def agent3_coordinator_node(
             "messages": [AIMessage(content=reply)],
         }
 
-    # Case 1: Verified hospital care-desk fallback (MCP unavailable / empty / hop_count >= 2)
-    if fallback_triggered:
+    # Case 1A: Unavailable specialty department (do NOT silently substitute General Physicians or Cardiology!)
+    if care_pathway == "unavailable_specialty" and not retrieved_doctors:
+        missing_names = ", ".join(unsupported_specialties) or (speciality_or_issue or "that specialty")
+        gp_note = (
+            " If you would like an initial primary-care evaluation while arranging external specialist care, "
+            "just let me know and I can check our available General Physicians."
+            if assessment.get("primary_care_appropriate")
+            else ""
+        )
+        text = sanitize_patient_output(
+            f"Based on your concern, evaluation by a **{missing_names}** specialist may be appropriate.\n\n"
+            f"However, **{settings.hospital_name}** does not currently have **{missing_names}** physicians "
+            "registered in our online booking roster (our active specialist departments are "
+            "Cardiology, Neurology, Orthopedics, and Gastroenterology).\n\n"
+            f"To avoid offering an unverified physician, please contact our Hospital Care Desk at "
+            f"**{settings.hospital_desk_phone}** for specialist referral guidance.{gp_note}\n\n"
+            "Please note that I do not diagnose conditions or prescribe medications. "
+            f"For urgent symptoms, call **{settings.hospital_emergency_phone}** immediately."
+        )
+        return {
+            "workflow_stage": "HANDOFF_REQUIRED",
+            "response_type": "operational_error",
+            "retrieved_doctors": [],
+            "guidance_steps": [],
+            "fallback_triggered": True,
+            "stream_emitted": False,
+            "final_response": text,
+            "agent_route": state.get("agent_route") or "agent3_unavailable_specialty",
+            "messages": [AIMessage(content=text)],
+        }
+
+    # Case 1B: Human review / hospital care-desk handoff (NEVER dump GP lists on uncertainty!)
+    if fallback_triggered or care_pathway == "human_review":
+        review_reason = state.get("human_review_reason") or (
+            "I could not verify a live physician match or high-confidence department pathway right now."
+        )
         text = sanitize_patient_output(
             f"I want to make sure you receive accurate, verified care at **{settings.hospital_name}**.\n\n"
-            "I could not verify a live physician roster match for your request right now. "
-            "To avoid giving unverified doctor names or schedules, please contact our Hospital Care Desk directly:\n"
+            f"{review_reason}\n\n"
+            "Rather than guessing or steering you to an unverified physician, please connect with our Hospital Care Desk directly:\n"
             f"- **Appointment & Triage Care Desk:** {settings.hospital_desk_phone}\n"
             f"- **24/7 Emergency Department:** {settings.hospital_emergency_phone}\n\n"
             "Please note that I do not diagnose medical conditions or prescribe medications. "
@@ -286,6 +347,8 @@ async def agent3_coordinator_node(
         return {
             "workflow_stage": "HANDOFF_REQUIRED",
             "response_type": "operational_error",
+            "retrieved_doctors": [],
+            "guidance_steps": [],
             "stream_emitted": False,
             "final_response": text,
             "agent_route": state.get("agent_route") or "agent3_verified_fallback",
@@ -293,18 +356,17 @@ async def agent3_coordinator_node(
         }
 
     # Case 2: Hospital-scoped greetings & operational questions (No MCP servers called)
-    if intent == "Non-medical" and not retrieved_doctors:
+    if intent == "Non-medical" and workflow_stage != "FOLLOW_UP_REQUIRED" and not retrieved_doctors:
         prompt = [
             SystemMessage(
                 content=(
                     f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
                     f"Hospital Care Desk: {settings.hospital_desk_phone}. 24/7 Emergency: {settings.hospital_emergency_phone}.\n"
-                    "Answer ONLY hospital-related operational inquiries (e.g., visiting hours 10:00 AM–8:00 PM, "
-                    "how appointment booking works, supported departments: General Medicine, Cardiology, Neurology, "
+                    "Answer ONLY hospital-related operational inquiries (e.g., visiting hours 10:00 AM–8:00 PM daily, "
+                    "how appointment booking works, active departments: General Medicine, Cardiology, Neurology, "
                     "Orthopedics, Gastroenterology) or respond warmly to polite greetings.\n"
                     "STRICT DOMAIN POLICY: Never answer politics, general trivia, weather, finance/crypto, coding/Python, "
-                    "jokes, or animal/veterinary questions. If someone tries to divert you off-topic, politely state "
-                    "you only assist with human healthcare and hospital services.\n"
+                    "jokes, or animal/veterinary questions.\n"
                     "Never diagnose conditions or prescribe medications."
                 )
             ),
@@ -340,24 +402,37 @@ async def agent3_coordinator_node(
             **telemetry,
         }
 
-    # Case 3: Two-Stage Clinical Intake Follow-Up (Stage 1 & 2 — BEFORE showing doctor lists)
+    # Case 3: Adaptive Clinical Intake Follow-Up (BEFORE showing any doctors!)
     if workflow_stage == "FOLLOW_UP_REQUIRED":
-        known_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_context.items() if v]
-        known_summary = ", ".join(known_parts) if known_parts else "none provided yet"
+        known_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_profile.items() if v]
+        known_summary = ", ".join(known_parts) if known_parts else "none collected yet"
+        follow_ups = list(assessment.get("follow_up_questions") or [])
+        suggested_q = state.get("followup_question") or (
+            follow_ups[0] if follow_ups else None
+        )
+        diag_note = (
+            "The patient asked for a medical diagnosis—begin by gently clarifying that as a care coordinator "
+            "you cannot provide a medical diagnosis, and that a qualified physician must evaluate them.\n"
+            if asks_for_diagnosis
+            else ""
+        )
+        q_hint = (
+            f"Recommended targeted question to ask: {suggested_q}\n"
+            if suggested_q
+            else "Ask ONE clear, context-relevant question about missing onset/duration, severity, frequency, or associated symptoms.\n"
+        )
         followup_prompt = [
             SystemMessage(
                 content=(
                     f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name} performing Stage 1–2 patient intake.\n"
                     f"Chief complaint reported so far: {chief_complaint}\n"
-                    f"Details already provided by the patient (DO NOT ask for these again): {known_summary}\n\n"
+                    f"Details already collected (DO NOT ask for these again): {known_summary}\n"
+                    f"{diag_note}"
+                    f"{q_hint}"
                     "Respond naturally in 2 concise parts:\n"
                     "1. Briefly acknowledge the patient's complaint with empathy (1 sentence).\n"
-                    "2. Ask ONE clear, context-relevant follow-up question about missing details (for example: onset/duration, "
-                    "severity, constant vs. intermittent pattern, or associated symptoms) — NEVER ask for anything already listed above.\n"
-                    "STRICT CLINICAL RULES:\n"
-                    "- Do NOT list or recommend doctors yet.\n"
-                    "- Do NOT diagnose any condition or suggest/prescribe medication.\n"
-                    "- Keep it concise, calm, and patient-friendly."
+                    "2. Ask that single clear follow-up question targeting only missing information.\n"
+                    "STRICT RULES: Never list or recommend doctors yet, never diagnose any disease, never prescribe."
                 )
             ),
             HumanMessage(content=redact_pii(user_input)),
@@ -375,8 +450,14 @@ async def agent3_coordinator_node(
         except asyncio.CancelledError:
             raise
         except Exception:
-            reply = _deterministic_followup_question(chief_complaint, clinical_context)
+            reply = _deterministic_followup_question(chief_complaint, clinical_profile, suggested_q)
             telemetry = {}
+
+        if asks_for_diagnosis and "cannot" not in reply.lower() and "diagnos" not in reply.lower():
+            reply = (
+                "While I cannot provide a medical diagnosis, I can help gather key details to connect you with the right physician.\n\n"
+                + reply
+            )
 
         return {
             "mcp_server_used": "none",
@@ -572,7 +653,7 @@ async def agent3_coordinator_node(
                 "messages": [AIMessage(content=reply)],
             }
 
-        # All 5 requirements present -> protect transaction from mid-commit cancellation and persist
+        # All 5 requirements present -> protect transaction and persist
         if status_callback:
             await status_callback("booking_appointment", "Preparing your appointment details...")
         if mark_irreversible:
@@ -587,7 +668,7 @@ async def agent3_coordinator_node(
                     gender=intake["gender"],
                     phone=intake["phone"],
                     email=intake["email"],
-                    doctor_name=selected_doctor,
+                    doctor_name=str(selected_doctor),
                     speciality_or_issue=speciality_or_issue or "General Consultation",
                     care_type=care_type or "General",
                     appointment_date=intake["appointment_date"],
@@ -652,49 +733,67 @@ async def agent3_coordinator_node(
                 "messages": [AIMessage(content=reply)],
             }
 
-    # Case 5: Stage 3, 4 & 5 — Care Coordination Synthesis + Verified Doctor Discovery
+    # Case 5: Verified Care Coordination & Physician Discovery (Primary Care / Specialist / Multi-Specialty)
     remaining_doctors = [
         d for d in retrieved_doctors if d.get("doctor_name") not in rejected_doctors
     ]
+    ctx_summary = ", ".join(
+        f"{k.replace('_', ' ')}: {v}" for k, v in clinical_profile.items() if v
+    )
     intake["symptoms_summary"] = redact_pii(
-        f"{chief_complaint} ({', '.join(f'{k}: {v}' for k, v in clinical_context.items() if v)})".strip(" ()")
+        f"{chief_complaint} ({ctx_summary})".strip(" ()")
     )
 
     guidance_block = "\n".join(
         f"{idx}. {step}" for idx, step in enumerate(guidance_steps, start=1)
     )
     doctors_block = _format_doctors_summary(remaining_doctors, max_inline=10)
+
+    ext_note = ""
+    if unsupported_specialties:
+        ext_names = ", ".join(unsupported_specialties)
+        ext_note = (
+            f"\n\n*Note on external specialties:* Your presentation also touches upon **{ext_names}**, "
+            f"which is not currently available in our online roster; our Care Desk ({settings.hospital_desk_phone}) "
+            "can assist with dedicated referrals if your consulting physician advises it."
+        )
+
     footer_sections = (
         f"**Recommended Pre-Consultation Steps ({speciality_or_issue}):**\n{guidance_block}\n\n"
-        f"**Available {speciality_or_issue} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}\n\n"
+        f"**Available {speciality_or_issue} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}"
+        f"{ext_note}\n\n"
         "To schedule your appointment, click **Select & Book** on any doctor card (or tell me your preferred doctor, "
         "full name, age, gender, phone, email, date, and time). You can also say *\"show other doctors\"* anytime."
     )
 
-    intro = (
-        f"Thank you for sharing those details. While I cannot diagnose medical conditions or prescribe medication, "
-        f"based on what you've described, consulting with our **{speciality_or_issue}** ({care_type}) team at "
-        f"**{settings.hospital_name}** is an appropriate next step."
+    rationale = (
+        state.get("recommendation_rationale")
+        or assessment.get("recommendation_rationale")
+        or f"evaluating these symptoms with our {speciality_or_issue} team is a reasonable next step."
     )
+    intro = (
+        f"Thank you for sharing those details. While I cannot provide a medical diagnosis or prescribe medication, "
+        f"based on what you've described, {rationale}"
+    )
+    if asks_for_diagnosis and "cannot" not in intro.lower():
+        intro = "Please remember that only a qualified clinician can make a medical diagnosis. " + intro
 
     streamed = False
     try:
-        ctx_notes = ", ".join(f"{k}: {v}" for k, v in clinical_context.items() if v)
         synth_prompt = [
             SystemMessage(
                 content=(
                     f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}. "
-                    "Briefly summarize what the patient reported and explain in 2 concise, reassuring sentences "
-                    f"why connecting with our {speciality_or_issue} ({care_type}) team is a helpful next step for evaluation "
-                    "and pre-consultation preparation. "
-                    "STRICT RULES: Never diagnose any disease, never prescribe or recommend specific drugs, "
-                    "and never invent doctor names."
+                    "Write 2 concise, reassuring sentences summarizing what the patient reported and explaining "
+                    f"why consulting with our {speciality_or_issue} ({care_type}) team is an appropriate non-diagnostic care step. "
+                    "Mention that you cannot establish a medical diagnosis or prescribe medication, and never invent doctor names."
                 )
             ),
             HumanMessage(
                 content=(
-                    f"Department: {speciality_or_issue} ({care_type}). Chief complaint: {chief_complaint}. "
-                    f"Collected context: {ctx_notes or 'initial presentation'}. Latest patient message: {redact_pii(user_input)}"
+                    f"Department: {speciality_or_issue} ({care_type}). Rationale: {rationale}. "
+                    f"Chief complaint: {chief_complaint}. Clinical profile: {ctx_summary or 'initial presentation'}. "
+                    f"Latest patient message: {redact_pii(user_input)}"
                 )
             ),
         ]
@@ -713,7 +812,6 @@ async def agent3_coordinator_node(
     except Exception:
         telemetry = {}
 
-    # If live streaming already emitted the intro, emit the structured guidance/roster summary cleanly next
     if streamed and token_callback is not None:
         sanitized_footer = sanitize_patient_output(footer_sections)
         await token_callback("\n\n" + sanitized_footer)
@@ -727,7 +825,7 @@ async def agent3_coordinator_node(
         "response_type": "doctor_results",
         "stream_emitted": streamed,
         "final_response": final_text,
-        "agent_route": f"agent3_{care_type.lower() if care_type else 'clinical'}",
+        "agent_route": state.get("agent_route") or f"agent3_{care_type.lower() if care_type else 'clinical'}",
         "messages": [AIMessage(content=final_text)],
         **telemetry,
     }

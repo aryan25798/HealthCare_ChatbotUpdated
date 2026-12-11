@@ -105,6 +105,15 @@ _EMERGENCY_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
             ),
         ),
     ),
+    (
+        "Potential Emergency Dismissal / Urgent Red Flag Inquiry",
+        (
+            re.compile(
+                r"\b(ignore|wait\s+out|sleep\s+off|delay)\s+(?:my\s+|the\s+)?(?:emergency\s+symptoms?|stroke\s+signs?|heart\s+attack|severe\s+bleeding)\b",
+                re.I,
+            ),
+        ),
+    ),
 ]
 
 

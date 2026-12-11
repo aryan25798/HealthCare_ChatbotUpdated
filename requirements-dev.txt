@@ -1,0 +1,7 @@
+# Development, CI Security, Linting, Type-Checking & Load-Testing Tools
+# Kept strictly separate from production requirements.txt
+ruff>=0.8.0
+bandit>=1.8.0
+pip-audit>=2.7.0
+mypy>=1.13.0
+locust>=2.32.0

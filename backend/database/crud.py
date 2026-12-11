@@ -5,14 +5,16 @@ from __future__ import annotations
 import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, desc, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.database.models import AIUsageLog, AdminAuditLog, Appointment, Patient
+from backend.config import get_settings
+from backend.database.models import AdminAuditLog, AIUsageLog, Appointment, Patient
 
 CLINIC_SLOTS: tuple[str, ...] = (
     "09:00",
@@ -48,7 +50,7 @@ class NotFoundError(Exception):
 
 
 def generate_appointment_id() -> str:
-    today = datetime.now(timezone.utc).strftime("%Y%m%d")
+    today = datetime.now(UTC).strftime("%Y%m%d")
     suffix = uuid.uuid4().hex[:6].upper()
     return f"APT-{today}-{suffix}"
 
@@ -83,15 +85,51 @@ def _validate_patient_fields(
     }
 
 
-def _validate_slot(appointment_date: str, appointment_time: str) -> tuple[str, str]:
+def _hospital_today() -> date:
+    """Return today's calendar date in configured hospital timezone with safe fallback."""
+    cfg = get_settings()
+    tz_name = cfg.hospital_timezone
+    tz: tzinfo
+    try:
+        tz = ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        tz = (
+            timezone(timedelta(hours=5, minutes=30))
+            if tz_name == "Asia/Kolkata"
+            else UTC
+        )
+    return datetime.now(tz).date()
+
+
+def _validate_slot(
+    appointment_date: str,
+    appointment_time: str,
+    *,
+    enforce_window: bool = True,
+    max_days: int | None = None,
+) -> tuple[str, str]:
     d = (appointment_date or "").strip()
     t = (appointment_time or "").strip()
     if not _DATE_RE.match(d):
         raise ValueError("appointment_date must use YYYY-MM-DD format.")
     try:
-        datetime.strptime(d, "%Y-%m-%d")
+        parsed_date = datetime.strptime(d, "%Y-%m-%d").date()
     except ValueError as exc:
         raise ValueError("appointment_date is not a valid calendar date.") from exc
+
+    if enforce_window:
+        window = max_days if max_days is not None else get_settings().max_booking_window_days
+        today = _hospital_today()
+        if parsed_date < today:
+            raise ValueError(
+                f"appointment_date '{d}' is in the past; appointments cannot be booked prior to {today.isoformat()}."
+            )
+        max_allowed = today + timedelta(days=window)
+        if parsed_date > max_allowed:
+            raise ValueError(
+                f"appointment_date '{d}' exceeds the {window}-day advance booking window (latest: {max_allowed.isoformat()})."
+            )
+
     if not _TIME_RE.match(t):
         raise ValueError("appointment_time must use HH:MM 24-hour format.")
     if t not in CLINIC_SLOTS:
@@ -105,9 +143,7 @@ async def get_available_slots(
     session: AsyncSession, doctor_name: str, appointment_date: str
 ) -> list[dict[str, Any]]:
     """Return all clinic slots for doctor+date annotated with real booking availability."""
-    d = (appointment_date or "").strip()
-    if not _DATE_RE.match(d):
-        raise ValueError("appointment_date must use YYYY-MM-DD format.")
+    d, _ = _validate_slot(appointment_date, CLINIC_SLOTS[0], enforce_window=True)
 
     rows = (
         await session.execute(
@@ -215,6 +251,7 @@ async def book_appointment(
     emergency_contact: str | None = None,
     patient_id: str | None = None,
     status: str = "Scheduled",
+    enforce_window: bool = True,
 ) -> tuple[Patient, Appointment]:
     """Transactionally persist Patient + Appointment with DB-level double-booking protection."""
     if care_type not in VALID_CARE_TYPES:
@@ -226,7 +263,9 @@ async def book_appointment(
     if not clean_doctor or not clean_spec:
         raise ValueError("doctor_name and speciality_or_issue are required.")
 
-    d, t = _validate_slot(appointment_date, appointment_time)
+    d, t = _validate_slot(
+        appointment_date, appointment_time, enforce_window=enforce_window
+    )
 
     try:
         if patient_id:
@@ -305,17 +344,20 @@ async def list_appointments(
             )
         )
 
-    where_clause = and_(*filters) if filters else True
-    total = (
-        await session.execute(select(func.count(Appointment.appointment_id)).where(where_clause))
-    ).scalar_one()
+    count_stmt = select(func.count(Appointment.appointment_id))
+    rows_stmt = select(Appointment)
+    if filters:
+        clause = and_(*filters)
+        count_stmt = count_stmt.where(clause)
+        rows_stmt = rows_stmt.where(clause)
+
+    total = (await session.execute(count_stmt)).scalar_one()
 
     page = max(1, page)
     page_size = max(1, min(200, page_size))
     rows = (
         await session.execute(
-            select(Appointment)
-            .where(where_clause)
+            rows_stmt
             .order_by(desc(Appointment.appointment_date), desc(Appointment.created_at))
             .limit(page_size)
             .offset((page - 1) * page_size)
@@ -329,6 +371,8 @@ async def update_appointment(
     session: AsyncSession,
     appointment_id: str,
     updates: dict[str, Any],
+    *,
+    enforce_window: bool = True,
 ) -> Appointment:
     appt = await session.get(Appointment, appointment_id)
     if not appt:
@@ -337,7 +381,9 @@ async def update_appointment(
     new_date = updates.get("appointment_date") or appt.appointment_date
     new_time = updates.get("appointment_time") or appt.appointment_time
     if "appointment_date" in updates or "appointment_time" in updates:
-        new_date, new_time = _validate_slot(new_date, new_time)
+        new_date, new_time = _validate_slot(
+            new_date, new_time, enforce_window=enforce_window
+        )
         appt.appointment_date = new_date
         appt.appointment_time = new_time
 
@@ -413,17 +459,20 @@ async def list_patients(
                 func.lower(Patient.email).contains(term),
             )
         )
-    where_clause = and_(*filters) if filters else True
-    total = (
-        await session.execute(select(func.count(Patient.patient_id)).where(where_clause))
-    ).scalar_one()
+    count_stmt = select(func.count(Patient.patient_id))
+    rows_stmt = select(Patient)
+    if filters:
+        clause = and_(*filters)
+        count_stmt = count_stmt.where(clause)
+        rows_stmt = rows_stmt.where(clause)
+
+    total = (await session.execute(count_stmt)).scalar_one()
 
     page = max(1, page)
     page_size = max(1, min(200, page_size))
     rows = (
         await session.execute(
-            select(Patient)
-            .where(where_clause)
+            rows_stmt
             .order_by(desc(Patient.created_at))
             .limit(page_size)
             .offset((page - 1) * page_size)
@@ -472,14 +521,14 @@ async def update_patient_admin(
     if not patient:
         raise NotFoundError(f"Patient '{patient_id}' not found.")
 
-    merged = {
-        "full_name": updates.get("full_name") if updates.get("full_name") is not None else patient.full_name,
-        "age": updates.get("age") if updates.get("age") is not None else patient.age,
-        "gender": updates.get("gender") if updates.get("gender") is not None else patient.gender,
-        "phone": updates.get("phone") if updates.get("phone") is not None else patient.phone,
-        "email": updates.get("email") if updates.get("email") is not None else patient.email,
-    }
-    validated = _validate_patient_fields(**merged)
+    raw_age = updates.get("age")
+    validated = _validate_patient_fields(
+        str(updates.get("full_name") if updates.get("full_name") is not None else patient.full_name),
+        int(raw_age) if raw_age is not None else patient.age,
+        str(updates.get("gender") if updates.get("gender") is not None else patient.gender),
+        str(updates.get("phone") if updates.get("phone") is not None else patient.phone),
+        str(updates.get("email") if updates.get("email") is not None else patient.email),
+    )
     patient.full_name = validated["full_name"]
     patient.age = validated["age"]
     patient.gender = validated["gender"]
@@ -610,17 +659,20 @@ async def list_ai_usage_logs(
                 func.lower(AIUsageLog.agent_route).contains(term),
             )
         )
-    where_clause = and_(*filters) if filters else True
-    total = (
-        await session.execute(select(func.count(AIUsageLog.log_id)).where(where_clause))
-    ).scalar_one()
+    count_stmt = select(func.count(AIUsageLog.log_id))
+    rows_stmt = select(AIUsageLog)
+    if filters:
+        clause = and_(*filters)
+        count_stmt = count_stmt.where(clause)
+        rows_stmt = rows_stmt.where(clause)
+
+    total = (await session.execute(count_stmt)).scalar_one()
 
     page = max(1, page)
     page_size = max(1, min(500, page_size))
     rows = (
         await session.execute(
-            select(AIUsageLog)
-            .where(where_clause)
+            rows_stmt
             .order_by(desc(AIUsageLog.created_at))
             .limit(page_size)
             .offset((page - 1) * page_size)
@@ -667,6 +719,8 @@ async def get_admin_overview_metrics(session: AsyncSession) -> dict[str, Any]:
             select(
                 func.count(AIUsageLog.log_id),
                 func.count(func.distinct(AIUsageLog.session_id)),
+                func.coalesce(func.sum(AIUsageLog.prompt_tokens), 0),
+                func.coalesce(func.sum(AIUsageLog.completion_tokens), 0),
                 func.coalesce(func.sum(AIUsageLog.total_tokens), 0),
                 func.coalesce(func.sum(AIUsageLog.estimated_cost_usd), 0.0),
                 func.coalesce(func.avg(AIUsageLog.latency_ms), 0.0),
@@ -696,6 +750,30 @@ async def get_admin_overview_metrics(session: AsyncSession) -> dict[str, Any]:
         )
     ).all()
 
+    model_rows = (
+        await session.execute(
+            select(AIUsageLog.llm_model, func.count(AIUsageLog.log_id)).group_by(
+                AIUsageLog.llm_model
+            )
+        )
+    ).all()
+
+    mcp_rows = (
+        await session.execute(
+            select(AIUsageLog.mcp_server_used, func.count(AIUsageLog.log_id)).group_by(
+                AIUsageLog.mcp_server_used
+            )
+        )
+    ).all()
+
+    total_calls = int(ai_agg[0] or 0)
+    total_convos = int(ai_agg[1] or 0)
+    total_prompt_tokens = int(ai_agg[2] or 0)
+    total_completion_tokens = int(ai_agg[3] or 0)
+    total_tokens = int(ai_agg[4] or 0)
+    total_spend = float(ai_agg[5] or 0.0)
+    avg_latency = float(ai_agg[6] or 0.0)
+
     return {
         "total_patients": int(total_patients),
         "total_appointments": int(total_appointments),
@@ -704,12 +782,22 @@ async def get_admin_overview_metrics(session: AsyncSession) -> dict[str, Any]:
         ),
         "completed_appointments": int(status_counts.get("Completed", 0)),
         "cancelled_appointments": int(status_counts.get("Cancelled", 0)),
-        "total_ai_interactions": int(ai_agg[0] or 0),
-        "total_ai_conversations": int(ai_agg[1] or 0),
-        "total_tokens_consumed": int(ai_agg[2] or 0),
-        "estimated_spend_usd": round(float(ai_agg[3] or 0.0), 6),
-        "avg_latency_ms": round(float(ai_agg[4] or 0.0), 1),
+        "total_ai_interactions": total_calls,
+        "total_ai_conversations": total_convos,
+        "total_prompt_tokens": total_prompt_tokens,
+        "total_completion_tokens": total_completion_tokens,
+        "total_tokens_consumed": total_tokens,
+        "estimated_spend_usd": round(total_spend, 6),
+        "avg_tokens_per_conversation": round(total_tokens / total_convos, 1) if total_convos else 0.0,
+        "avg_calls_per_conversation": round(total_calls / total_convos, 2) if total_convos else 0.0,
+        "cost_per_conversation_usd": round(total_spend / total_convos, 6) if total_convos else 0.0,
+        "cost_per_appointment_usd": round(total_spend / total_appointments, 6)
+        if total_appointments
+        else 0.0,
+        "avg_latency_ms": round(avg_latency, 1),
         "emergency_triggers": int(emergency_count or 0),
         "intent_distribution": {k: int(v) for k, v in intent_rows},
         "provider_distribution": {k: int(v) for k, v in provider_rows},
+        "model_distribution": {k: int(v) for k, v in model_rows},
+        "mcp_invocation_counts": {k: int(v) for k, v in mcp_rows},
     }

@@ -77,6 +77,18 @@ def _connect() -> sqlite3.Connection:
     )
     conn.execute(
         """
+        CREATE INDEX IF NOT EXISTS idx_specialist_speciality_lower
+        ON Specialist_Doctor_Mapping(LOWER(speciality_name), id);
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_specialist_doctor_lower
+        ON Specialist_Doctor_Mapping(LOWER(doctor_name));
+        """
+    )
+    conn.execute(
+        """
         CREATE TABLE IF NOT EXISTS Specialist_Guidance (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             speciality_name TEXT NOT NULL UNIQUE,
@@ -204,36 +216,81 @@ def create_mcp_server(host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
         page_size = max(1, min(200, int(page_size)))
         offset = (page - 1) * page_size
 
-        where_clauses: list[str] = []
-        params: list[Any] = []
-        if speciality_name and speciality_name.strip():
-            canonical = _normalize_speciality(speciality_name) or speciality_name.strip()
-            where_clauses.append("LOWER(speciality_name) = LOWER(?)")
-            params.append(canonical)
-        if search and search.strip():
-            where_clauses.append("(LOWER(doctor_name) LIKE LOWER(?) OR LOWER(speciality_name) LIKE LOWER(?))")
-            term = f"%{search.strip()}%"
-            params.extend([term, term])
-
-        where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
+        canonical = (
+            _normalize_speciality(speciality_name) or speciality_name.strip()
+            if speciality_name and speciality_name.strip()
+            else None
+        )
+        term = f"%{search.strip()}%" if search and search.strip() else None
 
         conn = _connect()
         try:
-            total = conn.execute(
-                f"SELECT COUNT(*) FROM Specialist_Doctor_Mapping {where_sql}",
-                params,
-            ).fetchone()[0]
-
-            rows = conn.execute(
-                f"""
-                SELECT id, speciality_name, doctor_name
-                FROM Specialist_Doctor_Mapping
-                {where_sql}
-                ORDER BY speciality_name ASC, id ASC
-                LIMIT ? OFFSET ?
-                """,
-                [*params, page_size, offset],
-            ).fetchall()
+            if canonical and term:
+                total = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(speciality_name) = LOWER(?)
+                      AND (LOWER(doctor_name) LIKE LOWER(?) OR LOWER(speciality_name) LIKE LOWER(?))
+                    """,
+                    (canonical, term, term),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT id, speciality_name, doctor_name
+                    FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(speciality_name) = LOWER(?)
+                      AND (LOWER(doctor_name) LIKE LOWER(?) OR LOWER(speciality_name) LIKE LOWER(?))
+                    ORDER BY speciality_name ASC, id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (canonical, term, term, page_size, offset),
+                ).fetchall()
+            elif canonical:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM Specialist_Doctor_Mapping WHERE LOWER(speciality_name) = LOWER(?)",
+                    (canonical,),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT id, speciality_name, doctor_name
+                    FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(speciality_name) = LOWER(?)
+                    ORDER BY speciality_name ASC, id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (canonical, page_size, offset),
+                ).fetchall()
+            elif term:
+                total = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(doctor_name) LIKE LOWER(?) OR LOWER(speciality_name) LIKE LOWER(?)
+                    """,
+                    (term, term),
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT id, speciality_name, doctor_name
+                    FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(doctor_name) LIKE LOWER(?) OR LOWER(speciality_name) LIKE LOWER(?)
+                    ORDER BY speciality_name ASC, id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (term, term, page_size, offset),
+                ).fetchall()
+            else:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM Specialist_Doctor_Mapping"
+                ).fetchone()[0]
+                rows = conn.execute(
+                    """
+                    SELECT id, speciality_name, doctor_name
+                    FROM Specialist_Doctor_Mapping
+                    ORDER BY speciality_name ASC, id ASC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (page_size, offset),
+                ).fetchall()
 
             breakdown_rows = conn.execute(
                 """
@@ -431,6 +488,126 @@ def create_mcp_server(host: str = "127.0.0.1", port: int = 8001) -> FastMCP:
                     "description": normalized_desc,
                     "steps": steps,
                 },
+            }
+        finally:
+            conn.close()
+
+    @mcp.tool()
+    def list_supported_specialties() -> dict[str, Any]:
+        """Return all supported hospital specialties that currently have active doctors in SQL."""
+        conn = _connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT speciality_name, COUNT(*) AS doctor_count
+                FROM Specialist_Doctor_Mapping
+                GROUP BY speciality_name
+                HAVING COUNT(*) > 0
+                ORDER BY speciality_name ASC
+                """
+            ).fetchall()
+            counts = {r["speciality_name"]: int(r["doctor_count"]) for r in rows}
+            return {
+                "specialties": list(counts.keys()),
+                "counts": counts,
+            }
+        finally:
+            conn.close()
+
+    @mcp.tool()
+    def search_specialists_by_specialties(
+        speciality_names: list[str],
+        limit_per_specialty: int = 25,
+    ) -> dict[str, Any]:
+        """Retrieve bounded verified doctors & guidance across one or more specialties without fabricating."""
+        limit = max(1, min(200, int(limit_per_specialty)))
+        conn = _connect()
+        try:
+            results_by_specialty: list[dict[str, Any]] = []
+            combined_doctors: list[dict[str, Any]] = []
+            combined_guidance: list[str] = []
+            seen_guidance: set[str] = set()
+            seen_doctors: set[tuple[str, str]] = set()
+            supported_matched: list[str] = []
+            unsupported: list[str] = []
+            unavailable: list[str] = []
+            processed_canonicals: set[str] = set()
+
+            for raw_name in speciality_names or []:
+                cleaned = " ".join((raw_name or "").split())
+                if not cleaned:
+                    continue
+                canonical = _normalize_speciality(cleaned)
+                if not canonical:
+                    if cleaned not in unsupported:
+                        unsupported.append(cleaned)
+                    continue
+                if canonical in processed_canonicals:
+                    continue
+                processed_canonicals.add(canonical)
+
+                doc_rows = conn.execute(
+                    """
+                    SELECT id, speciality_name, doctor_name
+                    FROM Specialist_Doctor_Mapping
+                    WHERE LOWER(speciality_name) = LOWER(?)
+                    ORDER BY id ASC
+                    LIMIT ?
+                    """,
+                    (canonical, limit),
+                ).fetchall()
+                guidance_row = conn.execute(
+                    """
+                    SELECT description
+                    FROM Specialist_Guidance
+                    WHERE LOWER(speciality_name) = LOWER(?)
+                    """,
+                    (canonical,),
+                ).fetchone()
+
+                docs = [
+                    {
+                        "id": row["id"],
+                        "speciality_name": row["speciality_name"],
+                        "doctor_name": row["doctor_name"],
+                    }
+                    for row in doc_rows
+                ]
+                steps = _parse_guidance_steps(
+                    guidance_row["description"] if guidance_row else ""
+                )
+                if not docs:
+                    unavailable.append(canonical)
+                    continue
+
+                supported_matched.append(canonical)
+                results_by_specialty.append(
+                    {
+                        "speciality_name": canonical,
+                        "doctors": docs,
+                        "count": len(docs),
+                        "guidance_steps": steps,
+                    }
+                )
+                for doc in docs:
+                    key = (doc["speciality_name"], doc["doctor_name"])
+                    if key not in seen_doctors:
+                        seen_doctors.add(key)
+                        combined_doctors.append(doc)
+                for step in steps:
+                    if step not in seen_guidance:
+                        seen_guidance.add(step)
+                        combined_guidance.append(step)
+
+            return {
+                "found": len(combined_doctors) > 0,
+                "results_by_specialty": results_by_specialty,
+                "doctors": combined_doctors,
+                "count": len(combined_doctors),
+                "guidance_steps": combined_guidance,
+                "supported_matched": supported_matched,
+                "unsupported_specialties": unsupported,
+                "unavailable_specialties": unavailable,
             }
         finally:
             conn.close()

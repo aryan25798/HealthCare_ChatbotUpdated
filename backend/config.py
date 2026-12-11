@@ -26,6 +26,15 @@ def _parse_int(value: str | None, default: int) -> int:
         return default
 
 
+def _parse_float(value: str | None, default: float) -> float:
+    if value is None or not value.strip():
+        return default
+    try:
+        return float(value.strip())
+    except ValueError:
+        return default
+
+
 def _parse_csv(value: str | None, default: list[str]) -> list[str]:
     if not value or not value.strip():
         return default
@@ -62,12 +71,20 @@ class Settings:
     hospital_name: str
     hospital_emergency_phone: str
     hospital_desk_phone: str
+    hospital_timezone: str
+    max_booking_window_days: int
 
     port: int
     cors_origins: list[str]
     rate_limit_per_minute: int
     admin_auth_max_failures_per_minute: int
+    trust_proxy_headers: bool
     log_level: str
+
+    confidence_high_threshold: float
+    confidence_medium_threshold: float
+    max_intake_followup_turns: int
+    doctor_discovery_max_per_specialty: int
 
 
 def get_settings() -> Settings:
@@ -125,6 +142,12 @@ def get_settings() -> Settings:
         hospital_desk_phone=os.getenv(
             "HOSPITAL_DESK_PHONE", "+91-11-4000-0100"
         ).strip(),
+        hospital_timezone=os.getenv("HOSPITAL_TIMEZONE", "Asia/Kolkata").strip()
+        or "Asia/Kolkata",
+        max_booking_window_days=max(
+            1,
+            min(365, _parse_int(os.getenv("MAX_BOOKING_WINDOW_DAYS"), 30)),
+        ),
         port=_parse_int(os.getenv("PORT"), 8000),
         cors_origins=_parse_csv(
             os.getenv("CORS_ORIGINS"),
@@ -139,5 +162,22 @@ def get_settings() -> Settings:
         admin_auth_max_failures_per_minute=_parse_int(
             os.getenv("ADMIN_AUTH_MAX_FAILURES_PER_MINUTE"), 15
         ),
+        trust_proxy_headers=_parse_bool(os.getenv("TRUST_PROXY_HEADERS"), False),
         log_level=os.getenv("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+        confidence_high_threshold=max(
+            0.1,
+            min(1.0, _parse_float(os.getenv("CLINICAL_CONFIDENCE_HIGH"), 0.78)),
+        ),
+        confidence_medium_threshold=max(
+            0.05,
+            min(0.95, _parse_float(os.getenv("CLINICAL_CONFIDENCE_MEDIUM"), 0.50)),
+        ),
+        max_intake_followup_turns=max(
+            1,
+            min(6, _parse_int(os.getenv("MAX_INTAKE_FOLLOWUP_TURNS"), 3)),
+        ),
+        doctor_discovery_max_per_specialty=max(
+            1,
+            min(200, _parse_int(os.getenv("DOCTOR_DISCOVERY_MAX_PER_SPECIALTY"), 25)),
+        ),
     )

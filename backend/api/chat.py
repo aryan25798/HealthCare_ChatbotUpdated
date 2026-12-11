@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import uuid
 from typing import Any
@@ -14,10 +15,32 @@ from langchain_core.messages import AIMessage, HumanMessage
 
 from backend.agents.emergency_gate import build_emergency_state_update, detect_emergency
 from backend.api.schemas import ChatRequest, ChatResponse, StopGenerationRequest
-from backend.api.stream_manager import ConcurrentGenerationError, StreamSessionManager
+from backend.api.stream_manager import (
+    ConcurrentGenerationError,
+    ExecutionStatus,
+    StreamSessionManager,
+)
 from backend.database import crud
 
 router = APIRouter(prefix="/api/chat", tags=["Patient Chat"])
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
+
+
+def _validate_session_id(raw_id: str | None, *, allow_generate: bool = False) -> str:
+    clean = (raw_id or "").strip()
+    if not clean:
+        if allow_generate:
+            return f"sess-{uuid.uuid4().hex[:12]}"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid session_id.",
+        )
+    if not _SESSION_ID_RE.match(clean):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="session_id must be 4-128 alphanumeric, underscore, or hyphen characters.",
+        )
+    return clean
 
 
 def _get_stream_manager(request: Request) -> StreamSessionManager:
@@ -60,6 +83,11 @@ def _build_chat_response(
         fallback_triggered=bool(result.get("fallback_triggered")),
         workflow_stage=result.get("workflow_stage") or "INITIAL",
         response_type=result.get("response_type") or "conversational",
+        care_pathway=result.get("care_pathway"),
+        possible_specialties=list(result.get("target_specialties") or []),
+        unsupported_specialties=list(result.get("unsupported_specialties") or []),
+        classification_confidence=result.get("classification_confidence"),
+        confidence_band=result.get("confidence_band"),
         generation_status=generation_status,
         generation_id=generation_id,
         agent_route=result.get("agent_route") or "",
@@ -136,7 +164,7 @@ async def _handle_emergency_fastpath(
 
 
 async def _run_turn(request: Request, payload: ChatRequest) -> ChatResponse:
-    session_id = (payload.session_id or "").strip() or f"sess-{uuid.uuid4().hex[:12]}"
+    session_id = _validate_session_id(payload.session_id, allow_generate=True)
 
     # Pre-Graph Emergency Fast-Path (resilient even if LLM/MCP/checkpointer/DB fail)
     emergency_category = detect_emergency(payload.message)
@@ -186,21 +214,23 @@ async def post_chat(request: Request, payload: ChatRequest) -> ChatResponse:
 @router.post("/stop")
 async def post_chat_stop(request: Request, payload: StopGenerationRequest) -> dict[str, Any]:
     """Safely stop an active streaming generation for a patient session."""
+    clean_sid = _validate_session_id(payload.session_id, allow_generate=False)
     mgr = _get_stream_manager(request)
-    return await mgr.request_stop(payload.session_id, payload.generation_id)
+    return await mgr.request_stop(clean_sid, payload.generation_id)
 
 
 @router.get("/status/{session_id}")
 async def get_chat_status(request: Request, session_id: str) -> dict[str, Any]:
     """Return current generation execution status for a session."""
+    clean_sid = _validate_session_id(session_id, allow_generate=False)
     mgr = _get_stream_manager(request)
-    return await mgr.get_status(session_id)
+    return await mgr.get_status(clean_sid)
 
 
 @router.post("/stream")
 async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingResponse:
     """Real-time SSE endpoint streaming live LLM tokens, MCP status, and cancellation."""
-    session_id = (payload.session_id or "").strip() or f"sess-{uuid.uuid4().hex[:12]}"
+    session_id = _validate_session_id(payload.session_id, allow_generate=True)
     mgr = _get_stream_manager(request)
 
     try:
@@ -212,7 +242,7 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
         ) from exc
 
     async def event_generator():
-        final_status = "COMPLETED"
+        final_status: ExecutionStatus = "COMPLETED"
         graph_task: asyncio.Task[Any] | None = None
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
 
@@ -301,7 +331,7 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
 
                 try:
                     kind, item = await asyncio.wait_for(queue.get(), timeout=0.1)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     continue
 
                 if kind == "token":
@@ -404,8 +434,9 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
 @router.get("/history/{session_id}")
 async def get_chat_history(request: Request, session_id: str) -> dict[str, Any]:
     """Retrieve persisted conversation turns & active doctor context for a session."""
+    clean_sid = _validate_session_id(session_id, allow_generate=False)
     graph = request.app.state.hospital_graph
-    config = {"configurable": {"thread_id": session_id}}
+    config = {"configurable": {"thread_id": clean_sid}}
     try:
         snapshot = await graph.aget_state(config)
     except Exception as exc:

@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 from dotenv import load_dotenv
 from langchain_core.messages import BaseMessage
 from langchain_core.runnables import Runnable, RunnableLambda
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -183,7 +183,7 @@ def _instantiate_chat_model(spec: ProviderSpec) -> Runnable:
 
         return ChatOpenAI(
             model=spec.model,
-            api_key=spec.api_key,
+            api_key=SecretStr(spec.api_key),
             temperature=0.2,
             max_retries=1,
         )
@@ -202,15 +202,15 @@ class DualLLMProvider:
     ) -> None:
         self.primary_spec = primary_spec
         self.fallback_spec = fallback_spec
-        self.primary = primary_model or _instantiate_chat_model(primary_spec)
-        self.fallback = (
+        self.primary: Any = primary_model or _instantiate_chat_model(primary_spec)
+        self.fallback: Any = (
             fallback_model
             if fallback_model is not None
             else (_instantiate_chat_model(fallback_spec) if fallback_spec else None)
         )
 
     @classmethod
-    def from_env(cls) -> "DualLLMProvider":
+    def from_env(cls) -> DualLLMProvider:
         """Build DualLLMProvider from environment variables, failing fast if unconfigured."""
         primary_spec, fallback_spec = resolve_provider_specs()
         return cls(primary_spec=primary_spec, fallback_spec=fallback_spec)
@@ -404,7 +404,7 @@ class DualLLMProvider:
                 }
                 return
             except asyncio.CancelledError:
-                if hasattr(stream_iter, "aclose"):
+                if stream_iter is not None and hasattr(stream_iter, "aclose"):
                     try:
                         await stream_iter.aclose()
                     except Exception:
@@ -412,7 +412,7 @@ class DualLLMProvider:
                 raise
             except Exception as exc:
                 last_exc = exc
-                if emitted_any or hasattr(stream_iter, "aclose"):
+                if stream_iter is not None and (emitted_any or hasattr(stream_iter, "aclose")):
                     try:
                         if hasattr(stream_iter, "aclose"):
                             await stream_iter.aclose()

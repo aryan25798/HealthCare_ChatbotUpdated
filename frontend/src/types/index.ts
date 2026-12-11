@@ -56,6 +56,11 @@ export interface ChatResponse {
   fallback_triggered: boolean
   workflow_stage?: string
   response_type?: string
+  care_pathway?: string | null
+  possible_specialties?: string[]
+  unsupported_specialties?: string[]
+  classification_confidence?: number | null
+  confidence_band?: string | null
   generation_status?: string
   generation_id?: string | null
   agent_route: string
@@ -68,19 +73,21 @@ export interface ChatResponse {
   latency_ms: number
 }
 
+export interface LlmStatusInfo {
+  configured: boolean
+  mode?: string
+  primary_provider?: string
+  primary_model?: string
+  fallback_provider?: string | null
+  fallback_model?: string | null
+}
+
 export interface SystemStatus {
   hospital_name: string
   emergency_phone: string
   desk_phone: string
-  llm: {
-    configured: boolean
-    mode?: string
-    primary_provider?: string
-    primary_model?: string
-    fallback_provider?: string | null
-    fallback_model?: string | null
-  }
-  mcp_servers: {
+  llm?: LlmStatusInfo
+  mcp_servers?: {
     specialist_sql: boolean
     general_excel: boolean
   }
@@ -162,13 +169,21 @@ export interface AdminOverview {
   cancelled_appointments: number
   total_ai_interactions: number
   total_ai_conversations: number
+  total_prompt_tokens?: number
+  total_completion_tokens?: number
   total_tokens_consumed: number
   estimated_spend_usd: number
+  avg_tokens_per_conversation?: number
+  avg_calls_per_conversation?: number
+  cost_per_conversation_usd?: number
+  cost_per_appointment_usd?: number
   avg_latency_ms: number
   emergency_triggers: number
   intent_distribution: Record<string, number>
   provider_distribution: Record<string, number>
-  llm_status: SystemStatus['llm']
+  model_distribution?: Record<string, number>
+  mcp_invocation_counts?: Record<string, number>
+  llm_status: LlmStatusInfo
   mcp_specialist: {
     status: string
     total_specialists: number

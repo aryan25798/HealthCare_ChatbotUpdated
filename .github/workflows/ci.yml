@@ -1,0 +1,122 @@
+name: Aegis Hospital CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      load_target_host:
+        description: "Staging/live HTTPS base URL for optional Locust load check (leave empty to skip)"
+        required: false
+        default: ""
+      load_users:
+        description: "Concurrent Locust users"
+        required: false
+        default: "10"
+      load_duration:
+        description: "Locust test duration (e.g. 30s)"
+        required: false
+        default: "30s"
+
+jobs:
+  backend-quality-security-tests:
+    name: Backend Lint, Security, Types & Pytest
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install runtime and dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Ruff lint check
+        run: ruff check backend mcp_servers scripts tests loadtests
+
+      - name: Bandit SAST security scan
+        run: bandit -r backend mcp_servers scripts -ll
+
+      - name: pip-audit CVE dependency scan
+        run: pip-audit -r requirements.txt
+
+      - name: Mypy static type check
+        run: mypy backend mcp_servers
+
+      - name: Run complete pytest suite (test_01..test_18)
+        run: pytest -v
+
+  frontend-build-e2e-a11y:
+    name: Frontend Build, Secret Scan, Playwright & axe-core
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript typecheck & Vite production build
+        working-directory: frontend
+        run: |
+          npx tsc --noEmit
+          npm run build
+
+      - name: Scan production bundle for leaked secrets or localhost URLs
+        run: |
+          if grep -rnE "GEMINI_API_KEY|OPENAI_API_KEY|AIza|AQ\.Ab8|sk-proj-|http://localhost:8000|http://127\.0\.0\.1:8000" frontend/dist; then
+            echo "ERROR: Forbidden secret or localhost URL found in frontend/dist"
+            exit 1
+          fi
+
+      - name: Install Playwright Chromium browser
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E & axe-core accessibility smoke tests
+        working-directory: frontend
+        run: npm run test:e2e
+
+  load-test-manual:
+    name: Optional Locust Load Smoke Test
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.load_target_host != ''
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Locust
+        run: pip install locust>=2.32.0
+
+      - name: Run headless Locust load test against target host
+        run: |
+          locust -f loadtests/locustfile.py \
+            --headless \
+            --host "${{ inputs.load_target_host }}" \
+            -u "${{ inputs.load_users }}" \
+            -r 2 \
+            -t "${{ inputs.load_duration }}"

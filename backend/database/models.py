@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import (
     Boolean,
@@ -19,7 +19,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
@@ -41,7 +41,7 @@ class Patient(Base):
         DateTime(timezone=True), default=utcnow, nullable=False
     )
 
-    appointments: Mapped[list["Appointment"]] = relationship(
+    appointments: Mapped[list[Appointment]] = relationship(
         "Appointment",
         back_populates="patient",
         cascade="all, delete-orphan",
@@ -54,6 +54,12 @@ class Appointment(Base):
     __table_args__ = (
         Index("ix_appointments_date_status", "appointment_date", "status"),
         Index("ix_appointments_doctor_date", "doctor_name", "appointment_date"),
+        Index(
+            "ix_appointments_doctor_date_status",
+            "doctor_name",
+            "appointment_date",
+            "status",
+        ),
         Index(
             "uq_active_doctor_slot",
             "doctor_name",
@@ -90,7 +96,7 @@ class Appointment(Base):
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False
     )
 
-    patient: Mapped["Patient"] = relationship("Patient", back_populates="appointments")
+    patient: Mapped[Patient] = relationship("Patient", back_populates="appointments")
 
 
 class AIUsageLog(Base):

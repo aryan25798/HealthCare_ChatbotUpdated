@@ -43,6 +43,11 @@ class ChatResponse(BaseModel):
     fallback_triggered: bool = False
     workflow_stage: str = "INITIAL"
     response_type: str = "conversational"
+    care_pathway: str | None = None
+    possible_specialties: list[str] = Field(default_factory=list)
+    unsupported_specialties: list[str] = Field(default_factory=list)
+    classification_confidence: float | None = None
+    confidence_band: str | None = None
     generation_status: str = "COMPLETED"
     generation_id: str | None = None
     agent_route: str = ""
