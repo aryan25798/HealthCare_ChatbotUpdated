@@ -48,10 +48,13 @@ _SPECIALTY_SYNONYMS: dict[str, str] = {
 _PRIMARY_CARE_LABEL_SET = {
     "general",
     "general physician",
+    "general physicians",
     "general medicine",
+    "general practice",
     "primary care",
     "gp",
     "family medicine",
+    "family doctor",
 }
 
 _SWITCH_RE = re.compile(
@@ -268,7 +271,7 @@ def _normalize_specialties(
         cleaned = " ".join((raw or "").split())
         if not cleaned:
             continue
-        low = cleaned.lower()
+        low = " ".join(cleaned.lower().replace("_", " ").replace("-", " ").split())
         if low in _PRIMARY_CARE_LABEL_SET:
             continue
         mapped = _SPECIALTY_SYNONYMS.get(low) or supported_lookup.get(low)
