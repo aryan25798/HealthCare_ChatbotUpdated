@@ -137,6 +137,10 @@ def evaluate_clinical_policy(
 
     has_headache = _has_term(active, ("headache", "hedache", "migraine"))
     has_fever = _has_term(active, ("fever", "pyrexia", "high temperature"))
+    has_thunderclap_onset = bool(
+        symptom_onset
+        and re.search(r"\b(thunderclap|explosive|instantaneous|worst|peak\s+in\s+(?:a\s+)?(?:second|minute))\b", symptom_onset, re.I)
+    ) or any(k in active_blob for k in ("thunderclap", "explosive", "worst headache"))
     has_sudden_onset = bool(
         symptom_onset and re.search(r"\b(sudden|abrupt|thunderclap|minutes)\b", symptom_onset, re.I)
     ) or ("sudden" in active_blob or "thunderclap" in active_blob)
@@ -169,7 +173,7 @@ def evaluate_clinical_policy(
         emergency_cat = "Stroke / Neurological Emergency"
     elif has_dyspnea_red and ("chest" in active_blob or "severe" in active_blob or "cannot" in active_blob or "can't" in active_blob):
         emergency_cat = "Severe Airway / Breathing Distress"
-    elif has_headache and has_fever and (has_meningitis_red or has_sudden_onset):
+    elif has_headache and has_fever and (has_meningitis_red or has_thunderclap_onset):
         emergency_cat = "Acute Neurological / Infectious Emergency Criteria Met"
 
     if emergency_cat:
@@ -197,7 +201,9 @@ def evaluate_clinical_policy(
         questions: list[str] = []
         if not reported_duration and not symptom_onset:
             missing_safety.append("onset_and_duration")
-            questions.append("When did the headache and fever start, and did the headache come on suddenly or gradually?")
+            questions.append(
+                "When did the headache and fever start, and did the pain come on gradually or as a sudden explosive 'worst-ever' headache?"
+            )
         if not any(k in denied_blob for k in ("neck stiffness", "stiff neck")) and "neck" not in active_blob:
             missing_safety.append("neck_stiffness")
         if not any(k in denied_blob for k in ("confusion", "confused", "altered mental")) and "confusion" not in active_blob:
@@ -235,7 +241,7 @@ def evaluate_clinical_policy(
             )
 
         # Red flags denied and onset/severity known: determine urgent vs routine
-        if is_severe_rating or requires_urgent_screening:
+        if is_severe_rating or requires_urgent_screening or has_sudden_onset:
             return PolicyDecision(
                 disposition="URGENT_CLINICAL_ASSESSMENT",
                 rationale=(

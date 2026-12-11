@@ -309,6 +309,25 @@ def _merge_list_unique(existing: list[str], incoming: list[str]) -> list[str]:
     return merged
 
 
+def _clean_clinical_str(val: str | None) -> str | None:
+    s = (val or "").strip()
+    if s.lower() in {
+        "",
+        "none",
+        "null",
+        "n/a",
+        "na",
+        "unknown",
+        "unspecified",
+        "not specified",
+        "not stated",
+        "not reported",
+        "not mentioned",
+    }:
+        return None
+    return s
+
+
 def _merge_clinical_profile(
     prev_profile: dict[str, Any], assessment: ClinicalAssessment, reset: bool
 ) -> dict[str, Any]:
@@ -360,16 +379,16 @@ def _merge_clinical_profile(
     if risk_factors:
         base["relevant_risk_factors"] = risk_factors
 
-    if assessment.symptom_onset:
-        base["symptom_onset"] = assessment.symptom_onset
-    if assessment.reported_duration:
-        base["reported_duration"] = assessment.reported_duration
-    if assessment.reported_frequency:
-        base["reported_frequency"] = assessment.reported_frequency
-    if assessment.reported_severity:
-        base["reported_severity"] = assessment.reported_severity
-    if assessment.progression:
-        base["progression"] = assessment.progression
+    if onset_clean := _clean_clinical_str(assessment.symptom_onset):
+        base["symptom_onset"] = onset_clean
+    if dur_clean := _clean_clinical_str(assessment.reported_duration):
+        base["reported_duration"] = dur_clean
+    if freq_clean := _clean_clinical_str(assessment.reported_frequency):
+        base["reported_frequency"] = freq_clean
+    if sev_clean := _clean_clinical_str(assessment.reported_severity):
+        base["reported_severity"] = sev_clean
+    if prog_clean := _clean_clinical_str(assessment.progression):
+        base["progression"] = prog_clean
     if assessment.relevant_context:
         base["relevant_context"] = assessment.relevant_context
     if assessment.missing_information:
@@ -1202,9 +1221,10 @@ async def agent1_orchestrator_node(
     )
 
     has_any_duration = bool(
-        merged_profile.get("reported_duration") or merged_profile.get("symptom_onset")
+        _clean_clinical_str(merged_profile.get("reported_duration"))
+        or _clean_clinical_str(merged_profile.get("symptom_onset"))
     )
-    has_any_severity = bool(merged_profile.get("reported_severity"))
+    has_any_severity = bool(_clean_clinical_str(merged_profile.get("reported_severity")))
     is_bare_vague_symptom = (
         not explicit_supported_direct
         and not only_unsupported_specialty
