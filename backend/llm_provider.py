@@ -167,7 +167,7 @@ def resolve_provider_specs() -> tuple[ProviderSpec, ProviderSpec | None]:
     return (openai_spec, None)
 
 
-def _instantiate_chat_model(spec: ProviderSpec) -> Runnable:
+def _instantiate_chat_model(spec: ProviderSpec, *, temperature: float = 0.2) -> Runnable:
     """Create the concrete LangChain chat model for the given ProviderSpec."""
     if spec.provider == "gemini":
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -175,7 +175,7 @@ def _instantiate_chat_model(spec: ProviderSpec) -> Runnable:
         return ChatGoogleGenerativeAI(
             model=spec.model,
             google_api_key=spec.api_key,
-            temperature=0.2,
+            temperature=temperature,
             max_retries=1,
         )
     if spec.provider == "openai":
@@ -184,7 +184,7 @@ def _instantiate_chat_model(spec: ProviderSpec) -> Runnable:
         return ChatOpenAI(
             model=spec.model,
             api_key=SecretStr(spec.api_key),
-            temperature=0.2,
+            temperature=temperature,
             max_retries=1,
         )
     raise LLMConfigurationError(f"Unsupported provider: {spec.provider}")
@@ -202,11 +202,30 @@ class DualLLMProvider:
     ) -> None:
         self.primary_spec = primary_spec
         self.fallback_spec = fallback_spec
-        self.primary: Any = primary_model or _instantiate_chat_model(primary_spec)
+        try:
+            struct_temp = float(os.getenv("LLM_STRUCTURED_TEMPERATURE", "0.0"))
+        except ValueError:
+            struct_temp = 0.0
+        self.structured_temperature = max(0.0, min(1.0, struct_temp))
+        self.primary: Any = primary_model or _instantiate_chat_model(primary_spec, temperature=0.2)
         self.fallback: Any = (
             fallback_model
             if fallback_model is not None
-            else (_instantiate_chat_model(fallback_spec) if fallback_spec else None)
+            else (_instantiate_chat_model(fallback_spec, temperature=0.2) if fallback_spec else None)
+        )
+        self.structured_primary: Any = (
+            primary_model
+            if primary_model is not None
+            else _instantiate_chat_model(primary_spec, temperature=self.structured_temperature)
+        )
+        self.structured_fallback: Any = (
+            fallback_model
+            if fallback_model is not None
+            else (
+                _instantiate_chat_model(fallback_spec, temperature=self.structured_temperature)
+                if fallback_spec
+                else None
+            )
         )
 
     @classmethod
@@ -246,11 +265,11 @@ class DualLLMProvider:
         return primary_tagged
 
     def build_structured_chain(self, schema: type[T]) -> Runnable:
-        """Build a structured-output Runnable with automatic `with_fallbacks`."""
-        primary_struct = self.primary.with_structured_output(schema, include_raw=True)
+        """Build a deterministic-temperature structured-output Runnable with `with_fallbacks`."""
+        primary_struct = self.structured_primary.with_structured_output(schema, include_raw=True)
         primary_tagged = self._tag_chain(primary_struct, self.primary_spec, False)
-        if self.fallback is not None and self.fallback_spec is not None:
-            fallback_struct = self.fallback.with_structured_output(
+        if self.structured_fallback is not None and self.fallback_spec is not None:
+            fallback_struct = self.structured_fallback.with_structured_output(
                 schema, include_raw=True
             )
             fallback_tagged = self._tag_chain(fallback_struct, self.fallback_spec, True)

@@ -62,64 +62,87 @@ Before studying any code, here is the **verified ground truth** of what exists i
 ```text
 HospitalChatbot/
 ├── .env.example                    # Template for API keys, admin key, ports, hospital contacts
+├── .github/
+│   └── workflows/
+│       └── ci.yml                  # GitHub Actions CI: ruff, bandit, pip-audit, mypy, pytest, Vite, Playwright + axe-core
 ├── .gitignore                      # Ignores .env, .venv/, data/*.db*, data/*.xlsx, frontend/dist/
 ├── Dockerfile                      # Multi-stage Node 20 + Python 3.11 single-container build
-├── README.md                       # Setup, run, test, and $0 deployment instructions
+├── README.md                       # Complete beginner-friendly setup, run, test, and $0 deployment guide
+├── pyproject.toml                  # Ruff & mypy linter/type-check configuration
 ├── pytest.ini                      # Pytest asyncio strict configuration
 ├── render.yaml                     # Render Free Web Service Docker blueprint
-├── requirements.txt                # Python dependencies
+├── requirements.txt                # Production Python dependencies
+├── requirements-dev.txt            # CI/QA tools: ruff, bandit, pip-audit, mypy, locust
 ├── start_production.sh             # Container entrypoint supervising MCP1, MCP2, and Uvicorn
 ├── backend/
-│   ├── config.py                   # Immutable Settings dataclass loaded via python-dotenv
-│   ├── llm_provider.py             # Dual Gemini + OpenAI factory with LangChain with_fallbacks
-│   ├── main.py                     # FastAPI app factory, lifespan, SPA serving
-│   ├── mcp_client.py               # Async Streamable HTTP MCPClientManager
-│   ├── security.py                 # Admin key auth, rate limiting, headers, PII redaction
+│   ├── config.py                   # Immutable Settings dataclass loaded via python-dotenv (192 lines)
+│   ├── llm_provider.py             # Dual Gemini + OpenAI factory; temperature=0.0 for structured outputs (446 lines)
+│   ├── main.py                     # FastAPI app factory, lifespan, StreamSessionManager, SPA serving (253 lines)
+│   ├── mcp_client.py               # Async Streamable HTTP MCPClientManager w/ Semaphore(6) & transient retry (300 lines)
+│   ├── security.py                 # Admin key auth, trusted-proxy XFF guard, rate limits, PII redaction (173 lines)
 │   ├── agents/
-│   │   ├── state.py                # HospitalAgentState TypedDict & Pydantic structured schemas
-│   │   ├── emergency_gate.py       # Node 0: Deterministic regex clinical red-flag gate
-│   │   ├── agent1_orchestrator.py  # Node 1: Intent classification & loop guard (hop_count <= 2)
-│   │   ├── agent2a_specialist.py   # Node 2A: Specialist router -> MCP Server 1
-│   │   ├── agent2b_general.py      # Node 2B: General physician router -> MCP Server 2
-│   │   ├── agent3_coordinator.py   # Node 3: Empathetic coordinator, switching, intake & booking
-│   │   └── graph.py                # LangGraph StateGraph wiring + AsyncSqliteSaver
+│   │   ├── state.py                # HospitalAgentState, ClinicalAssessment w/ fact separation, routing schemas (432 lines)
+│   │   ├── emergency_gate.py       # Node 0: Pre-LLM clinical red-flag gate w/ negation/historical/hypothetical filter (231 lines)
+│   │   ├── domain_guard.py         # Layered domain restriction policy (human care vs veterinary/trivia/tech/adversarial) (359 lines)
+│   │   ├── clinical_policy.py      # Deterministic 4-level CareDisposition policy engine (297 lines)
+│   │   ├── agent1_orchestrator.py  # Node 1: Clinical NLU, policy gating, GP preference override & loop guard (1,503 lines)
+│   │   ├── agent2a_specialist.py   # Node 2A: Supported & multi-specialty router -> MCP Server 1 (268 lines)
+│   │   ├── agent2b_general.py      # Node 2B: General physician router -> MCP Server 2 (159 lines)
+│   │   ├── agent3_coordinator.py   # Node 3: Empathetic coordinator, denied-symptom memory, intake & booking (1,028 lines)
+│   │   └── graph.py                # LangGraph StateGraph wiring + AsyncSqliteSaver (111 lines)
 │   ├── api/
-│   │   ├── schemas.py              # Pydantic v2 request/response models
-│   │   ├── chat.py                 # POST /api/chat, /api/chat/stream (SSE), GET /history/{id}
-│   │   ├── appointments.py         # GET /api/appointments/slots, POST /api/appointments/book
-│   │   └── admin.py                # Protected /api/admin/* CRUD, MCP sync, CSV export
+│   │   ├── schemas.py              # Pydantic v2 contracts incl. care_disposition & policy_rationale (208 lines)
+│   │   ├── stream_manager.py       # Bounded active SSE stream registry & generation cancellation locks (184 lines)
+│   │   ├── chat.py                 # POST /api/chat, /api/chat/stream (SSE), /stop, /status/{id}, /history/{id} (537 lines)
+│   │   ├── appointments.py         # GET /api/appointments/slots, POST /api/appointments/book (96 lines)
+│   │   └── admin.py                # Protected /api/admin/* CRUD, MCP sync, CSV export (682 lines)
 │   └── database/
-│       ├── models.py               # SQLAlchemy ORM: Patient, Appointment, AIUsageLog, AdminAuditLog
-│       ├── session.py              # Async SQLite engine (WAL mode, FK ON, busy_timeout=5000)
-│       └── crud.py                 # Transactional booking, slot checks, CRUD, KPI aggregation
+│       ├── models.py               # SQLAlchemy ORM: Patient, Appointment, AIUsageLog, AdminAuditLog (144 lines)
+│       ├── session.py              # Async SQLite engine (WAL mode, FK ON, busy_timeout=5000) (57 lines)
+│       └── crud.py                 # Transactional booking, slot checks, CRUD, KPI aggregation (803 lines)
+├── docs/
+│   ├── AEGIS_COMPLETE_PROJECT_LEARNING_GUIDE.md  # This complete textbook
+│   └── PRODUCTION_READINESS_AUDIT_REPORT.md      # Full audit & non-functional verification report (152 lines)
 ├── mcp_servers/
-│   ├── specialist_sql_server.py    # MCP Server 1 (:8001/mcp) owning specialists.db
-│   └── general_excel_server.py     # MCP Server 2 (:8002/mcp) owning general_physicians.xlsx
+│   ├── specialist_sql_server.py    # MCP Server 1 (:8001/mcp) owning specialists.db (10 tools, 669 lines)
+│   └── general_excel_server.py     # MCP Server 2 (:8002/mcp) owning general_physicians.xlsx (7 tools, 542 lines)
 ├── scripts/
 │   └── seed_hospital_data.py       # Idempotent seeder: 100 specialists, 4 guidance, 100 generalists
+├── loadtests/
+│   └── locustfile.py               # Locust HTTP load/soak test user behaviors (59 lines)
 ├── frontend/
-│   ├── index.html, package.json, tailwind.config.js, vite.config.ts, tsconfig.json
+│   ├── index.html, package.json, tailwind.config.js, vite.config.ts, tsconfig.json, playwright.config.ts
+│   ├── public/                     # Custom Aegis lotus favicon.svg & responsive light/dark WebP artwork
+│   ├── e2e/smoke.spec.ts           # Playwright + axe-core WCAG accessibility & responsive UI smoke tests (46 lines)
 │   └── src/
 │       ├── App.tsx, main.tsx, index.css
 │       ├── api/client.ts, types/index.ts
 │       └── components/
-│           ├── ui/                 # Reusable design system (ThemeProvider, Toast, Modal, Drawer, etc.)
-│           ├── patient/            # Conversation-first Patient Portal (/)
+│           ├── ui/                 # Reusable design system (11 files: ThemeProvider, Toast, Logo, Modal, Drawer, etc.)
+│           ├── patient/            # Full-screen atmospheric Patient Portal (15 files incl. AtmosphericBackground.tsx)
 │           └── admin/              # Protected Super-Admin Portal (/admin)
 └── tests/
     ├── conftest.py                 # Real MCP1/MCP2 subprocesses + ScriptedChatModel + temp DATA_DIR
-    └── test_01..test_10.py         # 23 automated tests covering all critical workflows
+    ├── clinical_eval_dataset.json  # 23-scenario synthetic clinical evaluation dataset (pending physician sign-off)
+    └── test_01..test_20.py         # 88 automated unit, integration, clinical policy, scale & security tests
 ```
 
 ### Feature Implementation Status Matrix
 
 | Feature / Requirement | Status | Verified Implementation Details |
 |---|---|---|
-| Decoupled Streamable HTTP MCP Mesh | **Fully Implemented** | `mcp_servers/specialist_sql_server.py` (`:8001/mcp`) + `mcp_servers/general_excel_server.py` (`:8002/mcp`) + `backend/mcp_client.py` |
-| Dual-LLM Gemini + OpenAI + Failover | **Fully Implemented** | `backend/llm_provider.py` (`DualLLMProvider` with `with_fallbacks`, fail-fast when no keys set) |
-| 200-Doctor Idempotent Seeder | **Fully Implemented** | `scripts/seed_hospital_data.py` (100 specialists across 4 departments + 4 guidance + 100 general physicians) |
-| Live Excel Hot-Reload | **Fully Implemented** | `ExcelRosterStore` in `general_excel_server.py` using `watchdog` + `st_mtime_ns` + atomic `os.replace` |
-| Deterministic Emergency Safety Gate | **Fully Implemented** | `backend/agents/emergency_gate.py` (runs pre-LLM on 7 clinical red-flag categories) |
+| Decoupled Streamable HTTP MCP Mesh | **Fully Implemented** | `mcp_servers/specialist_sql_server.py` (`:8001/mcp`, 10 tools) + `mcp_servers/general_excel_server.py` (`:8002/mcp`, 7 tools) + `MCPClientManager` w/ `Semaphore(6)` |
+| Dual-LLM Gemini + OpenAI + Failover | **Fully Implemented** | `backend/llm_provider.py` (`DualLLMProvider` with `with_fallbacks`, fail-fast when no keys set, `temperature=0.0` default for structured outputs) |
+| Strict Healthcare Domain Restriction | **Fully Implemented** | `backend/agents/domain_guard.py` + LLM `domain_in_scope` check rejecting veterinary, general trivia, programming, and prompt-injection requests |
+| Context-Aware Emergency Safety Gate | **Fully Implemented** | `backend/agents/emergency_gate.py` runs pre-LLM on 7 red-flag categories + `_is_non_active_mention()` filtering negated, historical & hypothetical mentions |
+| Deterministic 4-Level CareDisposition Policy Engine | **Implemented (Pending Clinical Sign-Off)** | `backend/agents/clinical_policy.py` (`CLINICAL_POLICY_VERSION = "aegis_clinical_policy_v1_pending_clinician_review"`) enforces `EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE` and blocks LLM over/under-escalation |
+| Context-Aware Intent, GP Preference & Loop Guard | **Fully Implemented** | `agent1_orchestrator.py` handles GP preference overrides (`REQUEST_GENERAL_PHYSICIAN`), `SAFETY_ASSESSMENT` screening, duplicate-message guards, and multi-turn `ClinicalAssessment` fact separation |
+| Multi-Specialty & Verified Discovery | **Fully Implemented** | `list_supported_specialties`, `search_specialists_by_specialties`, `list_supported_issues` MCP tools; unavailable specialties hand off to Care Desk instead of dumping GPs |
+| Live SSE Streaming & Generation Cancellation | **Fully Implemented** | `POST /api/chat/stream`, `POST /api/chat/stop`, `GET /api/chat/status/{session_id}` + `backend/api/stream_manager.py` |
+| 200-Doctor Idempotent Seeder & Hot-Reload | **Fully Implemented** | `scripts/seed_hospital_data.py` + `ExcelRosterStore` (`watchdog` + `st_mtime_ns` + corrupted-Excel last-known-good preservation) |
+| Full-Screen Atmospheric Patient UI Redesign | **Fully Implemented** | `PatientPortal.tsx`, `AtmosphericBackground.tsx`, responsive WebP artwork, custom lotus `favicon.svg`, zero AI/Admin branding shown to patients |
+| CI/CD Security, Type, A11y & Load Pipeline | **Fully Implemented** | `.github/workflows/ci.yml` (`ruff`, `bandit`, `pip-audit`, `mypy`, `pytest` 88 tests, Vite build, Playwright + `axe-core`), `loadtests/locustfile.py` |
+| Synthetic Clinical Triage Evaluation Dataset | **Implemented (Scripted Harness)** | `tests/clinical_eval_dataset.json` (23 synthetic scenarios, `PENDING_QUALIFIED_PHYSICIAN_SIGN_OFF`) + `tests/test_20_clinical_policy_and_triage_eval.py` |
 | LangGraph State Machine & Checkpointing | **Fully Implemented** | `backend/agents/graph.py` compiled with `AsyncSqliteSaver` (`langgraph_checkpoints.db`) |
 | SSE Streaming + History Recovery | **Fully Implemented** | `POST /api/chat/stream` + `GET /api/chat/history/{session_id}` + `usePatientSession.ts` |
 | Double-Booking Concurrency Protection | **Fully Implemented** | Partial unique index `uq_active_doctor_slot` in `backend/database/models.py` + `SlotConflictError` -> HTTP `409` |
@@ -494,12 +517,12 @@ MCP **does not** provide authentication or authorization automatically in Aegis:
 
 ### 1. Final Architecture Summary (Repository-Verified Counts)
 - **Total Independent AI Agents (LLM-powered):** **4** (`agent1_orchestrator`, `agent2a_specialist`, `agent2b_general`, `agent3_coordinator`)
-- **Total Deterministic Nodes:** **1** (`emergency_gate`)
+- **Total Deterministic Nodes & Policy Guards:** **1 Graph Node** (`emergency_gate`) + **2 Deterministic Gate/Policy Modules** (`domain_guard.py`, `clinical_policy.py`)
 - **Total LangGraph Nodes:** **5**
 - **Total Conditional Routing Paths:** **3** (`_route_after_emergency`, `_route_after_agent1`, `_route_after_agent2b`)
 - **Total MCP Servers:** **2** (`SpecialistSQLService`, `GeneralExcelService`)
-- **Total MCP Clients:** **1** (`MCPClientManager`)
-- **Total Registered MCP Tools:** **14** (8 on Server 1 + 6 on Server 2)
+- **Total MCP Clients:** **1** (`MCPClientManager` with `asyncio.Semaphore(6)` & transient retry)
+- **Total Registered MCP Tools:** **17** (10 on Server 1 + 7 on Server 2)
 - **Total LLM Providers:** **2** (`gemini`, `openai`)
 - **Total Operational/State Databases:** **2** (`hospital_ops.db`, `langgraph_checkpoints.db`) + **1** clinical SQL DB (`specialists.db`)
 - **Total External File Data Sources:** **1** (`general_physicians.xlsx`)
@@ -509,24 +532,26 @@ MCP **does not** provide authentication or authorization automatically in Aegis:
 
 | Node / Agent | Source File | LLM or Deterministic? | Responsibility | Input | Output | Tools Used |
 |---|---|---|---|---|---|---|
-| **Node 0: Emergency Gate** | `backend/agents/emergency_gate.py` | Deterministic (Regex) | Halt immediately on 7 life-threatening red-flag categories | `user_input` | `emergency_flag`, `emergency_category`, `final_response` | None |
-| **Node 1: Agent 1 Orchestrator** | `backend/agents/agent1_orchestrator.py` | LLM (`IntentDecision`) + Deterministic continuation/loop guard | Classify `Specialised`/`General`/`Non-medical`, detect switch/intake, enforce `hop_count <= 2` | `user_input`, `hop_count`, `retrieved_doctors` | `intent`, `next_route`, `doctor_switch_requested` | None |
-| **Node 2A: Agent 2A Specialist** | `backend/agents/agent2a_specialist.py` | LLM (`SpecialistDecision`) + Keyword fallback | Map to 1 of 4 specialities and fetch ALL doctors + guidance | `user_input` | `retrieved_doctors`, `guidance_steps`, `speciality_or_issue` | MCP Server 1 (`get_specialists_and_guidance`) |
+| **Node 0: Emergency Gate** | `backend/agents/emergency_gate.py` | Deterministic (Regex + Clause Filter) | Halt immediately on 7 life-threatening red-flag categories while filtering negated/historical/hypothetical mentions (`_is_non_active_mention`) | `user_input` | `emergency_flag`, `emergency_category`, `final_response` | None |
+| **Node 1: Agent 1 Orchestrator** | `backend/agents/agent1_orchestrator.py` + `domain_guard.py` + `clinical_policy.py` | LLM (`ClinicalAssessment`, temp=0.0) + Deterministic Domain & Policy Engine | Enforce healthcare-only domain, run `evaluate_clinical_policy()` (4-level `CareDisposition`), separate active/denied/historical/hypothetical symptoms, handle GP preference overrides & `hop_count <= 2` | `user_input`, `history`, `clinical_profile`, `hop_count`, `retrieved_doctors` | `care_disposition`, `policy_rationale`, `workflow_stage`, `next_route`, `clinical_profile` | None |
+| **Node 2A: Agent 2A Specialist** | `backend/agents/agent2a_specialist.py` | LLM (`SpecialistDecision`) + Keyword fallback | Map to 1+ supported specialities (`target_specialties`) and fetch ALL doctors + guidance | `user_input`, `target_specialties` | `retrieved_doctors`, `guidance_steps`, `speciality_or_issue` | MCP Server 1 (`get_specialists_and_guidance`, `search_specialists_by_specialties`) |
 | **Node 2B: Agent 2B General** | `backend/agents/agent2b_general.py` | LLM (`GeneralIssueDecision`) | Extract symptom phrase, query general Excel, increment `hop_count` on miss | `user_input`, `hop_count` | `retrieved_doctors` or `hop_count + 1` & reroute | MCP Server 2 (`get_general_physicians`) |
-| **Node 3: Agent 3 Coordinator** | `backend/agents/agent3_coordinator.py` | LLM (`IntakeExtraction` + text) + Regex/DB validation | Non-diagnostic synthesis, doctor switching, 5-field intake validation, DB booking | Full `HospitalAgentState` | `final_response`, `rejected_doctors`, `booking_confirmed`, `appointment_id` | `crud.get_available_slots`, `crud.book_appointment` |
+| **Node 3: Agent 3 Coordinator** | `backend/agents/agent3_coordinator.py` | LLM (`IntakeExtraction` + text) + Policy/DB validation | Non-diagnostic care coordination, `denied_note` enforcement, doctor switching, 5-field intake validation, direct Q&A, DB booking | Full `HospitalAgentState` | `final_response`, `rejected_doctors`, `booking_confirmed`, `appointment_id` | `crud.get_available_slots`, `crud.book_appointment` |
 
 ### 3. MCP Server Inventory
 
 | MCP Server | Source File | Transport | Responsibility | Data Source | Tools Count |
 |---|---|---|---|---|---|
-| **MCP Server 1 (`SpecialistSQLService`)** | `mcp_servers/specialist_sql_server.py` | Streamable HTTP (`:8001/mcp`) | Owns specialist doctor mappings & 3–4 step guidance | `data/specialists.db` | 8 |
-| **MCP Server 2 (`GeneralExcelService`)** | `mcp_servers/general_excel_server.py` | Streamable HTTP (`:8002/mcp`) | Owns general physician Excel roster with live hot-reload | `data/general_physicians.xlsx` | 6 |
+| **MCP Server 1 (`SpecialistSQLService`)** | `mcp_servers/specialist_sql_server.py` | Streamable HTTP (`:8001/mcp`) | Owns specialist doctor mappings & 3–4 step guidance | `data/specialists.db` | 10 |
+| **MCP Server 2 (`GeneralExcelService`)** | `mcp_servers/general_excel_server.py` | Streamable HTTP (`:8002/mcp`) | Owns general physician Excel roster with live hot-reload | `data/general_physicians.xlsx` | 7 |
 
-### 4. MCP Tool Inventory (All 14 Tools)
+### 4. MCP Tool Inventory (All 17 Tools)
 
 | Tool Name | MCP Server | Purpose | Input Parameters | Output | Called By |
 |---|---|---|---|---|---|
 | `get_specialists_and_guidance` | Server 1 | Fetch ALL doctors & 3–4 steps for a speciality | `speciality_name: str` | `{found, speciality_name, doctors, count, guidance_steps, guidance_description}` | Agent 2A |
+| `search_specialists_by_specialties` | Server 1 | Fetch & merge doctors + guidance across multi-specialty complaints | `speciality_names: list[str], limit_per_specialty` | `{specialties, doctors, count, guidance_steps}` | Agent 2A |
+| `list_supported_specialties` | Server 1 | Return live supported specialist department names (30s TTL cache) | None | `{specialties, count}` | Agent 1 & Routing |
 | `list_all_specialists` | Server 1 | Paginated specialist roster + breakdown | `speciality_name?, search?, page, page_size` | `{items, total, page, page_size, breakdown}` | Admin API & `verify_doctor_exists` |
 | `list_all_guidance` | Server 1 | Fetch all 4 guidance records | None | `{items: [{id, speciality_name, description, steps}]}` | Admin API |
 | `add_specialist_doctor` | Server 1 | Insert specialist doctor | `speciality_name: str, doctor_name: str` | `{success, doctor}` or `{success: False, error}` | Admin API |
@@ -535,6 +560,7 @@ MCP **does not** provide authentication or authorization automatically in Aegis:
 | `update_specialist_guidance` | Server 1 | Update 3–4 guidance steps | `speciality_name: str, description: str` | `{success, guidance}` | Admin API |
 | `health_check` | Server 1 | Check SQL connectivity & counts | None | `{status, service, total_specialists, total_guidance}` | `/api/system/status` & `/api/admin/overview` |
 | `get_general_physicians` | Server 2 | Match issue/symptom & return ALL generalists | `issue_or_symptom: str` | `{matched, query, issue_name, doctors, count, available_issues}` | Agent 2B |
+| `list_supported_issues` | Server 2 | Return live general medical issue names from Excel (30s TTL cache) | None | `{issues, count}` | Agent 1 & Routing |
 | `list_all_general_physicians` | Server 2 | Paginated general roster + issue list | `issue_name?, search?, page, page_size` | `{items, total, page, page_size, breakdown, issues}` | Admin API & `verify_doctor_exists` |
 | `add_general_physician` | Server 2 | Append physician to Excel atomically | `issue_name: str, doctor_name: str` | `{success, doctor}` | Admin API |
 | `update_general_physician` | Server 2 | Update physician row in Excel | `row_id: int, issue_name, doctor_name` | `{success, doctor}` | Admin API |
@@ -546,13 +572,16 @@ MCP **does not** provide authentication or authorization automatically in Aegis:
 ```mermaid
 flowchart LR
     P[Patient] --> FE[React PatientPortal]
-    FE -->|POST /api/chat/stream| API[FastAPI Chat API]
-    API --> N0[Node 0: Emergency Gate]
-    N0 -->|Red Flag| API
+    FE -->|POST /api/chat/stream| API[FastAPI Chat API + StreamSessionManager]
+    API --> N0[Node 0: Emergency Gate w/ Negation Filter]
+    N0 -->|Active Red Flag| API
     N0 -->|Safe| N1[Node 1: Agent 1 Orchestrator]
-    N1 -->|Specialised| N2A[Node 2A: Agent 2A Specialist]
-    N1 -->|General| N2B[Node 2B: Agent 2B General]
-    N1 -->|Non-medical / Intake / Switch| N3[Node 3: Agent 3 Coordinator]
+    N1 --> DG[Domain Guard]
+    DG -->|Out of Scope / Vet| API
+    N1 --> CP[Clinical Policy Engine: 4-Level CareDisposition]
+    CP -->|Needs More Info / Safety Screen / Direct Answer| N3[Node 3: Agent 3 Coordinator]
+    CP -->|Routine/Specialist| N2A[Node 2A: Agent 2A Specialist]
+    CP -->|Primary Care / GP Override| N2B[Node 2B: Agent 2B General]
     N2A -->|MCPClientManager| MCP1[MCP Server 1 :8001]
     MCP1 --> SQL[(specialists.db)]
     N2B -->|MCPClientManager| MCP2[MCP Server 2 :8002]
@@ -562,7 +591,7 @@ flowchart LR
     N2B -->|Miss hop+1| N1
     N3 -->|Book| OPS[(hospital_ops.db)]
     N3 --> API
-    API -->|SSE Tokens + Metadata| FE
+    API -->|SSE Tokens + care_disposition| FE
 ```
 
 ### 6. Complete MCP Communication Sequence Diagram
@@ -675,12 +704,15 @@ sequenceDiagram
 ## Chapter 17: UI Architecture
 
 - **Routing (`frontend/src/App.tsx`):** `<BrowserRouter>` maps `/` to `<PatientPortal />`, `/admin` to `<AdminPortal />`, and `*` to `<Navigate to="/" replace />`.
+- **Full-Screen Atmospheric Patient Experience (Second-Gen Redesign):**
+  - Strictly removes all internal AI/infrastructure indicators (no Gemini/OpenAI labels, model names, MCP badges, or Admin navigation buttons) from patient-facing screens while keeping `/admin` fully protected and accessible by direct URL.
+  - `AtmosphericBackground.tsx` renders optimized local light/dark desktop and mobile WebP background artwork (`aegis-bg-{light,dark}{,-mobile}.webp`) with custom Aegis lotus SVG branding (`frontend/public/favicon.svg`, `AegisLogo.tsx`).
+  - Uses a clean 3-region full-viewport layout (`PatientHeader` -> full-width conversation canvas (`WelcomeView` / `ConversationFeed`) -> bottom-anchored `ChatComposer`) plus responsive `<Drawer>` support when viewing `ContextualCarePanel`.
+  - `ChatComposer` supports Stop/Cancel active SSE generation (`POST /api/chat/stop`), preserves input focus after submission/cancellation, and uses `pb-safe` (`env(safe-area-inset-bottom)`) + `100dvh` so mobile keyboards never clip the composer.
 - **Design System (`frontend/src/components/ui/`):** Reusable `<Button>`, `<Modal>`, `<Drawer>`, `<StatusDot>`, `<Skeleton>`, `<TableSkeleton>`, `<EmptyState>`, `<ErrorState>`, `<MarkdownText>`, `<AegisLogo>`.
 - **Responsive Engineering:**
-  - `PatientHeader` collapses secondary controls into an accessible `<Menu>` popover below `md` (`768px`).
-  - `ContextualCarePanel` renders as a `380px` collapsible right `<aside>` at `xl` (`>=1280px`) and as a slide-over `<Drawer>` / bottom sheet below `1280px`.
+  - `PatientHeader` collapses secondary controls below `md` (`768px`).
   - `AdminPortal` renders a `224px` sidebar at `lg` (`>=1024px`) and a slide-out mobile drawer below `1024px`.
-  - `ChatComposer` uses `pb-safe` (`env(safe-area-inset-bottom)`) and `100dvh` so mobile keyboards never clip the composer.
 
 ---
 
@@ -688,92 +720,66 @@ sequenceDiagram
 
 ## Chapter 18: Every File Explained
 
-### 18.1 Root & Configuration Files
-- **`.env.example`** (37 lines): Documents all supported environment variables (`LLM_PROVIDER`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ADMIN_SECRET_KEY`, `DATA_DIR`, MCP ports/URLs, hospital phone numbers, rate limits).
-- **`.gitignore`** (32 lines): Prevents committing secrets (`.env`), virtualenvs (`.venv/`), runtime SQLite/Excel files (`data/*.db*`, `data/*.xlsx`), or build artifacts (`frontend/dist/`, `node_modules/`).
-- **`requirements.txt`** (19 lines): Pins FastAPI, Uvicorn, Pydantic v2 (`[email]`), SQLAlchemy (`[asyncio]`), `greenlet`, `aiosqlite`, `mcp>=1.10.0,<2.0.0`, `langgraph`, `langgraph-checkpoint-sqlite`, `langchain-core`, `langchain-google-genai`, `langchain-openai`, `openpyxl`, `watchdog`, `httpx`, and `pytest`.
-- **`pytest.ini`** (3 lines): Configures `asyncio_mode = strict` and `asyncio_default_fixture_loop_scope = function`.
+### 18.1 Root, DevSecOps & QA Configuration Files
+- **`.env.example`:** Documents all supported environment variables (`LLM_PROVIDER`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `LLM_STRUCTURED_TEMPERATURE`, `ADMIN_SECRET_KEY`, `DATA_DIR`, MCP ports/URLs, hospital phone numbers, rate limits).
+- **`.github/workflows/ci.yml`** (122 lines): Runs automated lint (`ruff`), security static analysis (`bandit`), vulnerability audit (`pip-audit`), strict typing (`mypy`), full 20-suite `pytest`, frontend Vite build, and Playwright + `axe-core` accessibility smoke checks.
+- **`pyproject.toml`** (19 lines) & **`requirements-dev.txt`** (7 lines): Configure `ruff`, `mypy`, and CI QA tools (`bandit`, `pip-audit`, `locust`).
+- **`loadtests/locustfile.py`** (59 lines) & **`frontend/e2e/smoke.spec.ts`** (46 lines): Locust multi-endpoint load suite and Playwright + `axe-core` end-to-end smoke/WCAG verification.
+- **`docs/PRODUCTION_READINESS_AUDIT_REPORT.md`** (152 lines): Verified evidence report of functional and non-functional audit passes.
+- **`.gitignore`:** Prevents committing secrets (`.env`), virtualenvs (`.venv/`), runtime SQLite/Excel files (`data/*.db*`, `data/*.xlsx`), or build artifacts (`frontend/dist/`, `node_modules/`).
+- **`requirements.txt` & `pytest.ini`:** Pins production dependencies and configures `asyncio_mode = strict`.
 
 ### 18.2 `backend/` Core Modules
 
-#### `backend/config.py` (119 lines)
-- **Purpose:** Centralizes all environment configuration into an immutable `Settings` dataclass.
-- **Key Function:** `get_settings() -> Settings` calls `load_dotenv(override=False)`, resolves `DATA_DIR` relative to `PROJECT_ROOT`, creates `data_dir` if missing, and reads `GEMINI_API_KEY` (falling back to `GOOGLE_API_KEY`) and `OPENAI_API_KEY`.
-- **What Breaks If Removed:** Every server, database path, and MCP URL loses its configuration source.
+#### `backend/config.py` (192 lines)
+- **Purpose:** Centralizes environment configuration into an immutable `Settings` dataclass via `get_settings() -> Settings`, resolves `DATA_DIR`, and configures clinical intake turn limits and trusted proxy CIDRs.
 
-#### `backend/llm_provider.py` (260 lines) — Line-by-Line Core Walkthrough
-Let's examine the key executable pattern in `DualLLMProvider` (`backend/llm_provider.py` lines 187–238):
-```python
-def build_structured_chain(self, schema: type[T]) -> Runnable:
-    primary_struct = self.primary.with_structured_output(schema, include_raw=True)
-    primary_tagged = self._tag_chain(primary_struct, self.primary_spec, False)
-    if self.fallback is not None and self.fallback_spec is not None:
-        fallback_struct = self.fallback.with_structured_output(schema, include_raw=True)
-        fallback_tagged = self._tag_chain(fallback_struct, self.fallback_spec, True)
-        return primary_tagged.with_fallbacks([fallback_tagged])
-    return primary_tagged
-```
-- `def build_structured_chain(self, schema: type[T]) -> Runnable:` — Method on `DualLLMProvider` taking a Pydantic model class `schema` (generic `T` bound to `BaseModel`) and returning a LangChain `Runnable`.
-- `self.primary.with_structured_output(schema, include_raw=True)` — Instructs the primary LLM to return `{ "raw": AIMessage, "parsed": schema_instance, "parsing_error": ... }` so we capture **both** the validated object and raw token `usage_metadata`.
-- `self._tag_chain(..., False)` — Pipes (`|`) the output through `RunnableLambda` wrapping it in `{"_result": ..., "_provider": ..., "_model": ..., "_failover_used": False}` so downstream telemetry knows *which* provider answered.
-- `.with_fallbacks([fallback_tagged])` — If `primary_tagged` raises any runtime exception (rate limit, timeout, parsing error), LangChain automatically invokes `fallback_tagged` with the exact same input.
+#### `backend/llm_provider.py` (446 lines) — Line-by-Line Core Walkthrough
+- Uses `LLM_STRUCTURED_TEMPERATURE` (default **`0.0`**) for structured clinical extraction calls (`build_structured_chain`) and `0.2` for natural conversational prose, ensuring deterministic triage JSON extraction while retaining runtime failover via LangChain `.with_fallbacks(...)`.
 
-#### `backend/mcp_client.py` (207 lines)
+#### `backend/mcp_client.py` (300 lines)
 - **Purpose:** Async Streamable HTTP client connecting FastAPI & LangGraph to MCP Server 1 (`:8001/mcp`) and MCP Server 2 (`:8002/mcp`).
-- **Key Class:** `MCPClientManager` with `_call_tool(server_url, tool_name, arguments)` wrapped in `asyncio.wait_for(..., timeout=self.call_timeout)`.
-- **Line-by-Line Key Pattern:**
-  ```python
-  async with streamablehttp_client(
-      server_url, timeout=self.call_timeout, sse_read_timeout=self.call_timeout
-  ) as (read_stream, write_stream, _):
-      async with ClientSession(read_stream, write_stream) as session:
-          await session.initialize()
-          result = await session.call_tool(tool_name, arguments or {})
-          return _extract_tool_json(result)
-  ```
-  - `streamablehttp_client(...)` opens the HTTP transport streams.
-  - `ClientSession(...)` speaks JSON-RPC over those streams.
-  - `await session.initialize()` performs the MCP capability handshake.
-  - `await session.call_tool(...)` invokes the remote `@mcp.tool()` and `_extract_tool_json` parses `structuredContent` or JSON text.
+- **Concurrency & Resilience Upgrade:** Guards `_call_tool()` with `asyncio.Semaphore(6)` to prevent socket exhaustion under burst concurrency (such as 20-way concurrent booking) and performs a 1-time transient `TimeoutError`/connection-reset retry (`0.05s` backoff) while still failing fast on connection-refused errors. Also caches `list_supported_specialties` and `list_supported_issues` for `30s` TTL.
 
-#### `backend/security.py` (121 lines)
-- **Purpose:** Admin authentication (`verify_admin_key` using `hmac.compare_digest` + brute-force tracker), `SecurityAndRateLimitMiddleware` (headers + sliding-window per-IP rate limit), and `redact_pii()`.
+#### `backend/security.py` (173 lines)
+- **Purpose:** Admin authentication (`verify_admin_key` using `hmac.compare_digest` + brute-force lockout), trusted-proxy XFF extraction (`_extract_client_ip` preventing IP header spoofing), `SecurityAndRateLimitMiddleware` (headers + sliding-window per-IP rate limit), and `redact_pii()`.
 
-#### `backend/main.py` (155 lines)
-- **Purpose:** FastAPI application factory `create_app()` and module-level `app`.
-- **Lifespan Sequence:** Validates `DualLLMProvider.from_env()` fail-fast -> runs `seed_all()` idempotently -> initializes `DatabaseManager` -> opens `AsyncSqliteSaver` via `AsyncExitStack` -> compiles `build_hospital_graph()` -> serves `/api/*` + `frontend/dist` SPA.
+#### `backend/main.py` (253 lines)
+- **Purpose:** FastAPI application factory `create_app()` validating `DualLLMProvider.from_env()` fail-fast, seeding data idempotently, initializing `DatabaseManager`, opening `AsyncSqliteSaver` via `AsyncExitStack`, attaching `StreamSessionManager`, and serving `/api/*` + `frontend/dist` SPA.
 
 ### 18.3 `backend/agents/`
-- **`state.py` (111 lines):** Defines `HospitalAgentState(TypedDict)` and Pydantic schemas `IntentDecision`, `SpecialistDecision`, `GeneralIssueDecision`, `IntakeExtraction`.
-- **`emergency_gate.py` (111 lines):** Node 0. `detect_emergency(text)` checks 7 compiled regex rule groups; `emergency_gate_node(state)` halts immediately with verified `hospital_emergency_phone` instructions.
-- **`agent1_orchestrator.py` (144 lines):** Node 1. Enforces `hop_count >= 2` loop guard, detects doctor-switch/intake continuations via `_is_continuation()`, redacts PII, and invokes `IntentDecision`.
-- **`agent2a_specialist.py` (102 lines):** Node 2A. Maps to 1 of 4 specialities (`Cardiology`, `Neurology`, `Orthopedics`, `Gastroenterology`) with `_keyword_speciality` fallback, calls `mcp_client.get_specialists_and_guidance()`, sets `fallback_triggered=True` on error/empty.
-- **`agent2b_general.py` (89 lines):** Node 2B. Extracts `issue_query`, calls `mcp_client.get_general_physicians()`, increments `hop_count` and sets `next_route="agent1_orchestrator"` on miss.
-- **`agent3_coordinator.py` (521 lines):** Node 3. Handles verified fallback, non-medical queries, doctor switching/rejection, mandatory 5-field intake validation, transactional booking via `crud.book_appointment()`, empathetic non-diagnostic synthesis, and `sanitize_patient_output()`.
-- **`graph.py` (91 lines):** Wires `StateGraph(HospitalAgentState)` with `START -> emergency_gate` and 3 conditional routers (`_route_after_emergency`, `_route_after_agent1`, `_route_after_agent2b`).
+- **`state.py` (432 lines):** Defines `HospitalAgentState(TypedDict)` and Pydantic schemas including `ClinicalAssessment` with explicit fact-separation fields (`active_symptoms`, `denied_symptoms`, `historical_symptoms`, `hypothetical_symptoms`, `symptom_onset`, `relevant_risk_factors`, `missing_information`, `clinical_uncertainties`), plus `IntentDecision`, `SpecialistDecision`, `GeneralIssueDecision`, and `IntakeExtraction`.
+- **`emergency_gate.py` (231 lines):** Node 0. `detect_emergency(text)` evaluates 7 compiled clinical red-flag categories and uses `_is_non_active_mention()` to suppress clause-level negations (`"no chest pain"`), historical mentions (`"10 years ago"`), and hypothetical questions (`"what if"`), while still catching dismissal attempts (e.g., ignoring chest pain). `build_emergency_state_update()` halts immediately with verified hospital helpline info.
+- **`domain_guard.py` (359 lines):** Enforces layered healthcare-only policy (`validate_domain()`, `is_veterinary_request()`, `build_out_of_scope_response()`, `validate_healthcare_response()`), blocking veterinary requests, trivia, coding, and adversarial prompts.
+- **`clinical_policy.py` (297 lines):** Deterministic clinical policy engine (`evaluate_clinical_policy() -> PolicyDecision`, version `aegis_clinical_policy_v1_pending_clinician_review`) returning 4-level `CareDisposition` (`EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE`) to block both LLM over-escalation (`downgraded_unsubstantiated_llm_emergency`) and under-escalation (`upgraded_missed_policy_emergency`).
+- **`agent1_orchestrator.py` (1,503 lines):** Node 1. Redacts PII, queries `ClinicalAssessment`, enforces `domain_guard`, validates every clinical assessment via `evaluate_clinical_policy()`, merges clinical context while pruning denied symptoms (`_merge_clinical_profile`), resets `emergency_flag` per turn, handles `REQUEST_GENERAL_PHYSICIAN` preference overrides, manages `SAFETY_ASSESSMENT`, guards against repeated duplicate doctor loops, and emits explicit `care_disposition` and `policy_rationale` across all routes.
+- **`agent2a_specialist.py` (268 lines):** Node 2A. Queries MCP Server 1 (`get_specialists_and_guidance` or `search_specialists_by_specialties` for multi-specialty needs), setting `fallback_triggered=True` on unreachable MCP or missing data.
+- **`agent2b_general.py` (159 lines):** Node 2B. Queries `mcp_client.get_general_physicians()`, increments `hop_count`, and reroutes cleanly on miss (`hop_count <= 2`).
+- **`agent3_coordinator.py` (1,028 lines):** Node 3. Enforces `denied_note` (never assuming denied symptoms or re-asking them), renders non-diagnostic care-coordination guidance, handles direct hospital Q&A, doctor switching, 5-field intake validation, booking via `crud.book_appointment()`, and `sanitize_patient_output()`.
+- **`graph.py` (111 lines):** Wires `StateGraph(HospitalAgentState)` with `START -> emergency_gate` and 3 conditional routers (`_route_after_emergency`, `_route_after_agent1`, `_route_after_agent2b`).
 
 ### 18.4 `backend/database/`
-- **`models.py` (117 lines):** SQLAlchemy ORM models `Patient`, `Appointment` (with `uq_active_doctor_slot` partial unique index), `AIUsageLog`, `AdminAuditLog`.
-- **`session.py` (45 lines):** `DatabaseManager` configuring `sqlite+aiosqlite` with `PRAGMA journal_mode=WAL;`, `PRAGMA foreign_keys=ON;`, `PRAGMA busy_timeout=5000;`.
-- **`crud.py` (643 lines):** `CLINIC_SLOTS`, `get_available_slots()`, `upsert_patient()`, `book_appointment()`, paginated list/update/delete functions, `record_admin_audit()`, `record_ai_usage_log()`, and `get_admin_overview_metrics()`.
+- **`models.py` (144 lines):** SQLAlchemy ORM models `Patient`, `Appointment` (`uq_active_doctor_slot` partial unique index), `AIUsageLog`, `AdminAuditLog`.
+- **`session.py` (57 lines):** `DatabaseManager` configuring `sqlite+aiosqlite` (`PRAGMA journal_mode=WAL;`, `foreign_keys=ON;`, `busy_timeout=5000;`).
+- **`crud.py` (803 lines):** Slot availability, transactional booking (`book_appointment`), paginated admin CRUD, audit trails, and KPI aggregation.
 
 ### 18.5 `backend/api/`
-- **`schemas.py` (153 lines):** Pydantic v2 request/response contracts.
-- **`chat.py` (153 lines):** `_run_turn()`, `POST /api/chat`, `POST /api/chat/stream` (SSE), `GET /api/chat/history/{session_id}`.
-- **`appointments.py` (82 lines):** `GET /api/appointments/slots`, `POST /api/appointments/book` (verifies doctor via MCP before booking).
-- **`admin.py` (609 lines):** Router protected by `Depends(verify_admin_key)` providing overview KPIs, appointments CRUD, patients CRUD, specialists/guidance CRUD (via MCP 1), general physicians CRUD (via MCP 2), AI logs + CSV export, and audit trail.
+- **`schemas.py` (208 lines):** Pydantic v2 request/response models including `care_disposition` and `policy_rationale` on `ChatResponse`.
+- **`stream_manager.py` (184 lines):** `StreamSessionManager` + `ActiveGeneration` tracking bounded per-session stream state, cancellation tokens, and `ConcurrentGenerationError`.
+- **`chat.py` (537 lines):** `_validate_session_id()`, `_handle_emergency_fastpath()`, `_run_turn()`, `POST /api/chat`, `POST /api/chat/stream` (SSE emitting tokens + `care_disposition`), `POST /api/chat/stop`, `GET /api/chat/status/{session_id}`, `GET /api/chat/history/{session_id}`, and structured JSON transition telemetry (`_emit_turn_transition_log()`).
+- **`appointments.py` (96 lines):** `GET /api/appointments/slots`, `POST /api/appointments/book` (re-verifies doctor via MCP before DB commit).
+- **`admin.py` (682 lines):** Protected `/api/admin/*` routes (`Depends(verify_admin_key)`).
 
 ### 18.6 `mcp_servers/` & `scripts/`
-- **`mcp_servers/specialist_sql_server.py` (444 lines):** `FastMCP("SpecialistSQLService")` owning `specialists.db` with 8 tools.
-- **`mcp_servers/general_excel_server.py` (452 lines):** `FastMCP("GeneralExcelService")` + `ExcelRosterStore` owning `general_physicians.xlsx` with `watchdog` + `mtime_ns` hot-reload, atomic writes, and 6 tools.
-- **`scripts/seed_hospital_data.py` (448 lines):** Idempotently seeds 100 specialists (25 × 4), 4 guidance entries, and 100 general physicians (10 × 10).
+- **`mcp_servers/specialist_sql_server.py` (669 lines):** `FastMCP("SpecialistSQLService")` owning `specialists.db` with **10** tools.
+- **`mcp_servers/general_excel_server.py` (542 lines):** `FastMCP("GeneralExcelService")` + `ExcelRosterStore` owning `general_physicians.xlsx` with `watchdog` + `st_mtime_ns` hot-reload, corrupted-file fallback, and **7** tools.
+- **`scripts/seed_hospital_data.py`:** Idempotently seeds 100 specialists (25 × 4), 4 guidance entries, and 100 general physicians (10 × 10).
 
 ### 18.7 `frontend/src/` & `tests/`
-- **`frontend/src/api/client.ts` (302 lines):** Typed `fetch` wrapper, SSE stream parser (`streamChat`), admin header injection (`X-Admin-Key`), and CSV download helper.
-- **`frontend/src/components/ui/*` (11 files):** Theme, Toast, Logo, Button, Modal, Drawer, StatusDot, Skeleton, StateBlocks, MarkdownText.
-- **`frontend/src/components/patient/*` (13 files):** `usePatientSession.ts`, `PatientHeader.tsx`, `WelcomeView.tsx`, `ConversationFeed.tsx`, `MessageRow.tsx`, `ChatComposer.tsx`, `DoctorProfileCard.tsx`, `InlineDoctorBrowser.tsx`, `GuidanceCard.tsx`, `EmergencyAlertCard.tsx`, `AppointmentReceiptCard.tsx`, `ContextualCarePanel.tsx`, `GuidedBookingFlow.tsx`, `PatientPortal.tsx`.
-- **`frontend/src/components/admin/*` (7 files):** `AdminLoginGate.tsx`, `AdminPortal.tsx`, `OverviewDashboard.tsx`, `AppointmentsManager.tsx`, `PatientsManager.tsx`, `DoctorRosterManager.tsx`, `AuditLogsInspector.tsx`.
-- **`tests/conftest.py` & `tests/test_01..10.py` (11 files):** Automated pytest suite launching real MCP1/MCP2 subprocesses and testing all 23 scenarios.
+- **`frontend/src/api/client.ts` & `types/index.ts`:** Typed HTTP + SSE client with stream cancellation (`/api/chat/stop`).
+- **`frontend/src/components/ui/*` (11 files)** & **`frontend/src/components/patient/*` (15 files):** Include `AtmosphericBackground.tsx`, `PatientHeader.tsx`, `WelcomeView.tsx`, `ConversationFeed.tsx`, `ChatComposer.tsx`, `ContextualCarePanel.tsx`, and `GuidedBookingFlow.tsx`.
+- **`frontend/src/components/admin/*` (7 files):** Protected Super-Admin Portal (`/admin`).
+- **`tests/conftest.py`, `tests/clinical_eval_dataset.json` (217 lines), & `tests/test_01..test_20.py` (20 test modules, 88 automated tests):** Cover emergencies + negation filtering (`test_01`, `test_20`), MCP isolation/scale (`test_02`–`test_05`, `test_17`), concurrency (`test_07`, `test_17`), admin CRUD & security (`test_08`, `test_16`), LLM failover (`test_09`), SSE/cancellation (`test_10`, `test_14`), domain restriction (`test_11`), intake/triage/GP overrides/loop fixes (`test_12`, `test_13`, `test_15`, `test_19`), token/load benchmarks (`test_18`), and the 23-scenario synthetic clinical policy evaluation (`test_20`).
 
 ---
 
@@ -816,15 +822,17 @@ def build_structured_chain(self, schema: type[T]) -> Runnable:
 
 | Control | Status in Aegis | Implementation Details |
 |---|---|---|
-| **Admin Authentication** | **Implemented** | `verify_admin_key` (`backend/security.py`) using `hmac.compare_digest` + brute-force tracking (`429` after 15 failures/min) |
+| **Healthcare Domain Guard** | **Implemented** | `backend/agents/domain_guard.py` + LLM `domain_in_scope` policy block non-medical/veterinary/adversarial inputs |
+| **Negation-Aware Emergency Gate** | **Implemented** | `emergency_gate.py` `_is_non_active_mention()` skips negated/historical/hypothetical phrases while halting on active emergencies |
+| **Deterministic Clinical Policy Engine** | **Implemented (Pending Clinical Sign-Off)** | `clinical_policy.py` (`aegis_clinical_policy_v1_pending_clinician_review`) enforces 4-level `CareDisposition` and overrides unsafe LLM decisions |
+| **Admin Authentication & XFF Guard** | **Implemented** | `verify_admin_key` (`hmac.compare_digest`), `_extract_client_ip` trusted-proxy check (`backend/security.py`), brute-force `429` lockout |
 | **RBAC / Staff Accounts / MFA** | **Planned / Missing** | Single shared `ADMIN_SECRET_KEY`; individual staff logins & MFA are not implemented |
+| **Session ID & Path-Traversal Validation** | **Implemented** | `_validate_session_id()` rejects malformed/traversal session IDs (`422`) in `backend/api/chat.py` |
+| **CI Static Security & Dependency Audit** | **Implemented** | `.github/workflows/ci.yml` runs `bandit -ll` (9,056 LOC, 0 Med/High) and `pip-audit` |
 | **Rate Limiting & Security Headers** | **Implemented** | `SecurityAndRateLimitMiddleware` (`X-Content-Type-Options`, `X-Frame-Options: DENY`, sliding window) |
-| **SQL Injection Protection** | **Implemented** | Parameterized `?` SQLite queries in MCP Server 1 & SQLAlchemy ORM in `crud.py` |
-| **XSS Protection** | **Implemented** | React escaping + custom `MarkdownText.tsx` (zero `dangerouslySetInnerHTML`) |
-| **CORS** | **Implemented** | Explicit `CORS_ORIGINS` allowlist in `backend/main.py` |
-| **PII Protection** | **Implemented** | `redact_pii()` scrubs emails & phones before LLM classification nodes |
-| **Audit Logging** | **Implemented** | `ai_usage_logs` + `admin_audit_logs` in `hospital_ops.db` |
-| **Encryption at Rest / TLS / BAAs** | **Hosting / Ops Responsibility** | SQLite files are unencrypted on disk; TLS and DISHA/HIPAA compliance require production infra & institutional sign-off |
+| **SQL Injection & XSS Protection** | **Implemented** | Parameterized SQLite queries, SQLAlchemy ORM, React escaping + custom `MarkdownText.tsx` |
+| **CORS, PII Redaction & Audit Logs** | **Implemented** | `CORS_ORIGINS` allowlist, `redact_pii()`, `ai_usage_logs` + `admin_audit_logs` + structured JSON transition logs |
+| **Encryption at Rest / TLS / Clinical Sign-Off** | **Hosting / Clinical Governance** | SQLite files are unencrypted on disk; TLS, DISHA/HIPAA BAAs, and formal physician sign-off on `CLINICAL_POLICY_VERSION` are required pre-production |
 
 
 ---
@@ -835,13 +843,13 @@ def build_structured_chain(self, schema: type[T]) -> Runnable:
 
 | Advanced Technique | Status in Aegis | How It Applies |
 |---|---|---|
-| **Deterministic Graph vs. ReAct** | **Implemented (Deterministic StateGraph)** | Rather than letting an LLM loop freely with ReAct thoughts, Aegis uses a predictable 5-node `StateGraph` with explicit conditional edges and `hop_count <= 2`. |
-| **Structured Generation** | **Implemented** | `with_structured_output(Schema, include_raw=True)` in `DualLLMProvider` guarantees typed Pydantic outputs for routing and extraction. |
-| **Checkpointing & Memory** | **Implemented** | `AsyncSqliteSaver` persists `HospitalAgentState` per `session_id` across turns and page refreshes. |
-| **LLM Observability** | **Implemented** | Every turn logs `llm_provider`, `llm_model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd`, `latency_ms`, and `emergency_flag` to `ai_usage_logs`. |
-| **Provider Failover** | **Implemented** | LangChain `.with_fallbacks(...)` automatically fails over between Gemini and OpenAI. |
-| **Semantic Response Caching** | **Not Implemented** | Every non-emergency chat turn invokes the LLM fresh (Excel roster uses in-memory caching). |
-| **Automated AI Evals (LLM-as-a-Judge)** | **Not Implemented** | Automated tests use deterministic `ScriptedChatModel` in `tests/conftest.py` to test graph transitions, MCP, and concurrency offline. |
+| **Deterministic Graph vs. ReAct** | **Implemented (Deterministic StateGraph)** | Predictable 5-node `StateGraph` with explicit conditional edges, `CareDisposition` policy validation, and `hop_count <= 2`. |
+| **Deterministic Structured Extraction** | **Implemented (`temperature=0.0`)** | `with_structured_output(ClinicalAssessment, include_raw=True)` runs at `LLM_STRUCTURED_TEMPERATURE=0.0` with `active_symptoms`, `denied_symptoms`, `historical_symptoms`, and `hypothetical_symptoms` separation. |
+| **Checkpointing & Fact Memory** | **Implemented** | `AsyncSqliteSaver` persists `HospitalAgentState` and `clinical_profile` per `session_id`; denied symptoms are pruned and passed via `denied_note` to Agent 3. |
+| **Hybrid Policy Engine Safety Layer** | **Implemented** | Separates LLM language understanding from deterministic hospital triage (`evaluate_clinical_policy()`) to prevent both over-escalation and under-escalation. |
+| **LLM Observability** | **Implemented** | Logs `llm_provider`, `llm_model`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `estimated_cost_usd`, `latency_ms`, `care_disposition`, and `policy_override`. |
+| **Provider Failover & MCP Concurrency** | **Implemented** | LangChain `.with_fallbacks(...)` handles Gemini/OpenAI failover; `MCPClientManager` bounds Streamable HTTP concurrency (`Semaphore(6)`). |
+| **Automated Synthetic Clinical Eval Suite** | **Implemented (Scripted Harness)** | `tests/test_20_clinical_policy_and_triage_eval.py` evaluates 23 synthetic scenarios (`tests/clinical_eval_dataset.json`): `disposition_matches=22/23`, `over_escalations=0`, `under_escalations=0` using `ScriptedChatModel` (live LLM clinical benchmarking & physician sign-off remain next steps). |
 
 ---
 
@@ -851,7 +859,8 @@ def build_structured_chain(self, schema: type[T]) -> Runnable:
   - `specialists.db` has `idx_specialist_speciality` index on `speciality_name`.
   - `hospital_ops.db` has indexes on `appointments(appointment_date, status)`, `appointments(doctor_name, appointment_date)`, `ai_usage_logs(created_at)`, and `ai_usage_logs(intent_classified, llm_provider)`.
   - Admin endpoints (`/api/admin/appointments`, `/api/admin/patients`, `/api/admin/doctors/specialists`, `/api/admin/doctors/general`, `/api/admin/logs`) all use **server-side pagination** (`page`, `page_size`) and filtering.
-- **Large Excel Files:** `ExcelRosterStore` caches parsed rows in memory and only re-reads disk when `(st_mtime_ns, st_size)` changes. For 10,000+ general physicians, migrating Excel to Postgres/SQLite is recommended.
+- **Large Excel & MCP Concurrency:** `ExcelRosterStore` caches parsed rows in memory, reloads only on `(st_mtime_ns, st_size)` changes, and preserves the last-known-good roster if disk writes/edits temporarily corrupt the workbook. `MCPClientManager` uses `asyncio.Semaphore(6)` plus transient retry so 20+ simultaneous booking verifications succeed cleanly without socket exhaustion.
+- **Verified Load & Scale Benchmarks (`test_17` / `test_18`):** Tested with 1,100+ seeded doctors (`spec_mcp_ms=516.0ms`, `excel_mcp_ms=586.2ms`), concurrent slot/chat load (`slots_60x10` p95 `220.79ms`, `health_100x20` `710.3 rps`, `errors=0`), and reproducible Locust profiles (`loadtests/locustfile.py`).
 - **Multi-Node Scaling (Proposed Improvement):** SQLite WAL handles concurrent coroutines on **one** server node cleanly, but horizontal scaling across multiple containers requires migrating `hospital_ops.db`, `specialists.db`, and LangGraph checkpoints to PostgreSQL (`AsyncPostgresSaver`).
 
 ---
@@ -964,24 +973,30 @@ Each question includes a **Beginner Explanation**, **Interview-Ready Answer**, *
 
 ## Chapter 29: Quick Revision Notes
 
-- **3 Local Services:** MCP1 (`:8001/mcp` SQL) + MCP2 (`:8002/mcp` Excel) + FastAPI (`:8000` API + React SPA).
-- **5 LangGraph Nodes:** `emergency_gate` (deterministic) -> `agent1_orchestrator` -> `agent2a_specialist` / `agent2b_general` -> `agent3_coordinator`.
+- **3 Local Services:** MCP1 (`:8001/mcp` SQL, 10 tools) + MCP2 (`:8002/mcp` Excel, 7 tools) + FastAPI (`:8000` API + React SPA).
+- **5 LangGraph Nodes + 2 Guards:** `emergency_gate` (negation-aware deterministic gate) -> `agent1_orchestrator` (`domain_guard` + `evaluate_clinical_policy`) -> `agent2a_specialist` / `agent2b_general` -> `agent3_coordinator`.
 - **3 SQLite Files + 1 Excel File:** `specialists.db` (MCP1), `general_physicians.xlsx` (MCP2), `hospital_ops.db` (FastAPI/Admin), `langgraph_checkpoints.db` (LangGraph).
-- **Safety Invariants:** Pre-LLM emergency gate, `hop_count <= 2`, AST-enforced MCP isolation, zero doctor fabrication, `uq_active_doctor_slot` double-booking lock, `redact_pii`.
+- **Safety Invariants:** Pre-LLM negation-aware emergency gate, healthcare-only `domain_guard`, 4-level `CareDisposition` (`clinical_policy.py`), `hop_count <= 2`, AST-enforced MCP isolation, zero doctor fabrication, `uq_active_doctor_slot` double-booking lock, `redact_pii`, `88` passing tests (`test_01`–`test_20`).
 
 ---
 
 ## Chapter 30: Complete Glossary
 
 - **ACID:** Atomicity, Consistency, Isolation, Durability — database transaction guarantees used when booking appointments.
+- **axe-core:** Automated accessibility engine used inside Playwright (`frontend/e2e/smoke.spec.ts`) to catch WCAG violations.
+- **CareDisposition:** Deterministic 4-level clinical workflow outcome (`EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE`) enforced by `backend/agents/clinical_policy.py`.
 - **Checkpointer (`AsyncSqliteSaver`):** LangGraph component saving conversation state after every node step.
 - **CORS:** Cross-Origin Resource Sharing — browser security rule configured in `backend/main.py` for `:5173` -> `:8000`.
+- **Domain Guard:** Multi-layered filter (`backend/agents/domain_guard.py`) blocking non-healthcare, veterinary, trivia, tech, and adversarial prompts.
+- **Fact Separation:** Distinguishing `active_symptoms`, `denied_symptoms`, `historical_symptoms`, and `hypothetical_symptoms` inside `ClinicalAssessment` so denied or past symptoms never trigger false emergencies.
 - **FastMCP:** Python library in `mcp` SDK for building MCP servers using `@mcp.tool()` decorators.
 - **Hallucination:** Fabricated LLM output; prevented in Aegis via MCP grounding.
 - **Idempotent:** Safe to run repeatedly without duplicating data (`scripts/seed_hospital_data.py`).
 - **JSON-RPC:** Lightweight remote procedure call protocol used by MCP over Streamable HTTP.
+- **Locust:** Python load-testing framework (`loadtests/locustfile.py`) simulating concurrent API traffic.
+- **Over-Escalation / Under-Escalation:** Unsafe clinical triage errors where benign symptoms falsely trigger `EMERGENCY` (over-escalation) or true red flags are routed to routine care (under-escalation).
 - **Partial Unique Index:** SQLite index (`uq_active_doctor_slot`) enforcing uniqueness only on `Scheduled`/`Rescheduled` rows.
-- **SSE (Server-Sent Events):** One-way HTTP streaming used by `POST /api/chat/stream` to stream tokens and metadata.
+- **SSE (Server-Sent Events):** One-way HTTP streaming used by `POST /api/chat/stream` (and cancellable via `POST /api/chat/stop`) to stream tokens and metadata.
 - **WAL Mode:** SQLite Write-Ahead Logging enabling concurrent reads during writes.
 
 ---
@@ -990,15 +1005,16 @@ Each question includes a **Beginner Explanation**, **Interview-Ready Answer**, *
 
 | Repository Area / File(s) | Covered In |
 |---|---|
-| `.env.example`, `.gitignore`, `requirements.txt`, `pytest.ini` | Chapters 2, 18.1, 19 |
+| `.env.example`, `.gitignore`, `requirements.txt`, `requirements-dev.txt`, `pyproject.toml`, `pytest.ini` | Chapters 2, 18.1, 19 |
+| `.github/workflows/ci.yml`, `loadtests/locustfile.py`, `docs/PRODUCTION_READINESS_AUDIT_REPORT.md` | Chapters 18.1, 21, 23 |
 | `backend/config.py`, `backend/security.py`, `backend/main.py` | Chapters 2, 3, 18.2, 21 |
 | `backend/llm_provider.py` | Chapters 6, 18.2, 22 |
-| `backend/mcp_client.py` | Chapters 11, 12, 18.2, Inventory |
-| `backend/agents/*.py` (`state`, `emergency_gate`, `agent1`, `agent2a`, `agent2b`, `agent3`, `graph`) | Chapters 7, 8, 9, 10, 13, 18.3, Inventory |
+| `backend/mcp_client.py` | Chapters 11, 12, 18.2, 23, Inventory |
+| `backend/agents/*.py` (`state`, `emergency_gate`, `domain_guard`, `clinical_policy`, `agent1`, `agent2a`, `agent2b`, `agent3`, `graph`) | Chapters 7, 8, 9, 10, 13, 18.3, 21, 22, Inventory |
 | `backend/database/*.py` (`models`, `session`, `crud`) | Chapters 4, 14, 18.4, 23 |
-| `backend/api/*.py` (`schemas`, `chat`, `appointments`, `admin`) | Chapters 3, 13, 14, 18.5 |
+| `backend/api/*.py` (`schemas`, `stream_manager`, `chat`, `appointments`, `admin`) | Chapters 3, 13, 14, 18.5 |
 | `mcp_servers/specialist_sql_server.py`, `mcp_servers/general_excel_server.py` | Chapters 11, 12, 18.6, Inventory |
 | `scripts/seed_hospital_data.py` | Chapters 4, 18.6, 19 |
-| `frontend/src/*` (`api/client.ts`, `types/index.ts`, `ui/*`, `patient/*`, `admin/*`) | Chapters 15, 16, 17, 18.7 |
+| `frontend/src/*`, `frontend/public/*`, `frontend/e2e/smoke.spec.ts`, `frontend/playwright.config.ts` | Chapters 15, 16, 17, 18.7 |
 | `Dockerfile`, `start_production.sh`, `render.yaml`, `README.md` | Chapters 19, 20 |
-| `tests/conftest.py`, `tests/test_01..test_10.py` | Chapters 12, 18.7, 22, 24 |
+| `tests/conftest.py`, `tests/clinical_eval_dataset.json`, `tests/test_01..test_20.py` | Chapters 12, 18.7, 22, 24 |

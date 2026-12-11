@@ -61,6 +61,7 @@ class MCPClientManager:
         self.call_timeout = call_timeout
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._cache_ttl = 30.0
+        self._call_semaphore = asyncio.Semaphore(6)
 
     async def _call_tool(
         self, server_url: str, tool_name: str, arguments: dict[str, Any] | None = None
@@ -76,14 +77,36 @@ class MCPClientManager:
                     result = await session.call_tool(tool_name, arguments or {})
                     return _extract_tool_json(result)
 
-        try:
-            return await asyncio.wait_for(_invoke(), timeout=self.call_timeout)
-        except MCPServiceError:
-            raise
-        except Exception as exc:
-            raise MCPServiceError(
-                f"MCP call '{tool_name}' to {server_url} failed: {type(exc).__name__}"
-            ) from exc
+        async def _run_once() -> dict[str, Any]:
+            async with self._call_semaphore:
+                return await asyncio.wait_for(_invoke(), timeout=self.call_timeout)
+
+        for attempt in range(2):
+            try:
+                return await _run_once()
+            except MCPServiceError:
+                raise
+            except TimeoutError as exc:
+                if attempt == 0:
+                    await asyncio.sleep(0.05)
+                    continue
+                raise MCPServiceError(
+                    f"MCP call '{tool_name}' to {server_url} failed: {type(exc).__name__}"
+                ) from exc
+            except Exception as exc:
+                msg_low = str(exc).lower()
+                is_transient = attempt == 0 and (
+                    "timeout" in msg_low
+                    or "reset" in msg_low
+                    or "closed" in msg_low
+                ) and "refused" not in msg_low
+                if is_transient:
+                    await asyncio.sleep(0.05)
+                    continue
+                raise MCPServiceError(
+                    f"MCP call '{tool_name}' to {server_url} failed: {type(exc).__name__}"
+                ) from exc
+        raise MCPServiceError(f"MCP call '{tool_name}' to {server_url} failed.")
 
     # --- MCP Server 1 (Specialist SQL Service) ---
 

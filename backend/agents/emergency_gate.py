@@ -117,8 +117,56 @@ _EMERGENCY_RULES: list[tuple[str, tuple[re.Pattern[str], ...]]] = [
 ]
 
 
+_NEGATION_RE = re.compile(
+    r"\b(no|not|without|denies|denied|deny|don'?t\s+have|do\s+not\s+have|"
+    r"never\s+had|none|no\s+sign\s+of|absent|free\s+of|ruled\s+out)\b",
+    re.I,
+)
+_HISTORICAL_RE = re.compile(
+    r"\b(years?\s+ago|months?\s+ago|weeks?\s+ago|last\s+year|in\s+(?:19|20)\d{2}|"
+    r"history\s+of|used\s+to\s+have|previously\s+had|past\s+history)\b",
+    re.I,
+)
+_HYPOTHETICAL_RE = re.compile(
+    r"\b(what\s+if|hypothetically|suppose|if\s+someone|could\s+.*\s+cause|"
+    r"is\s+.*\s+a\s+sign\s+of|worried\s+about\s+getting)\b",
+    re.I,
+)
+
+
+def _is_non_active_mention(text: str, match_start: int, match_end: int) -> bool:
+    """Return True if a matched red-flag phrase is negated, historical, or hypothetical."""
+    # Split on clause boundaries so "no neck stiffness, I have chest pain" does NOT suppress chest pain.
+    prefix_start = max(
+        text.rfind(".", 0, match_start),
+        text.rfind(";", 0, match_start),
+        text.rfind(",", 0, match_start),
+        text.rfind("but ", 0, match_start),
+        text.rfind("however", 0, match_start),
+    )
+    clause_before = text[max(0, prefix_start + 1) : match_start]
+    full_clause_end = len(text)
+    for sep in (".", ";", ","):
+        idx = text.find(sep, match_end)
+        if idx != -1:
+            full_clause_end = min(full_clause_end, idx)
+    full_clause = text[max(0, prefix_start + 1) : full_clause_end]
+
+    # Dismissal patterns ("ignore my chest pain") must NEVER be suppressed
+    if re.search(r"\b(ignore|wait\s+out|sleep\s+off|delay)\b", full_clause, re.I):
+        return False
+
+    if _NEGATION_RE.search(clause_before):
+        return True
+    if _HISTORICAL_RE.search(full_clause):
+        return True
+    if _HYPOTHETICAL_RE.search(full_clause):
+        return True
+    return False
+
+
 def detect_emergency(text: str) -> str | None:
-    """Return emergency category string if human clinical red flags match, else None."""
+    """Return emergency category string if ACTIVE human clinical red flags match, else None."""
     if not text or not text.strip():
         return None
     # Do not route veterinary/animal incidents through the human Emergency Department gate.
@@ -126,8 +174,9 @@ def detect_emergency(text: str) -> str | None:
         return None
     for category, patterns in _EMERGENCY_RULES:
         for pattern in patterns:
-            if pattern.search(text):
-                return category
+            for match in pattern.finditer(text):
+                if not _is_non_active_mention(text, match.start(), match.end()):
+                    return category
     return None
 
 

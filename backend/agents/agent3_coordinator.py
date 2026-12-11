@@ -592,6 +592,12 @@ async def agent3_coordinator_node(
         suggested_q = state.get("followup_question") or (
             follow_ups[0] if follow_ups else None
         )
+        denied_list = list(clinical_profile.get("denied_symptoms") or [])
+        denied_note = (
+            f"Patient explicitly DENIED these symptoms (DO NOT assume present and DO NOT ask again): {', '.join(denied_list)}\n"
+            if denied_list
+            else ""
+        )
         diag_note = (
             "The patient asked for a medical diagnosis—begin by gently clarifying that as a care coordinator "
             "you cannot provide a medical diagnosis, and that a qualified physician must evaluate them.\n"
@@ -609,6 +615,7 @@ async def agent3_coordinator_node(
                     f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name} performing Stage 1–2 patient intake.\n"
                     f"Chief complaint reported so far: {chief_complaint}\n"
                     f"Details already collected (DO NOT ask for these again): {known_summary}\n"
+                    f"{denied_note}"
                     f"{diag_note}"
                     f"{q_hint}"
                     "Respond naturally in 2 concise parts:\n"

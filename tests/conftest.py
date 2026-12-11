@@ -311,6 +311,73 @@ class ScriptedChatModel:
                 next_workflow_action="domain_restrict",
             )
 
+        # 1.2 Hypothetical / Historical / Negated red-flag mentions (MUST NOT mark active_symptoms)
+        if re.search(r"\b(what\s+if|hypothetically|suppose|if\s+someone)\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="ASK_CLARIFICATION",
+                intent_category="hospital_info",
+                primary_complaint="",
+                active_symptoms=[],
+                hypothetical_symptoms=[latest],
+                direct_question_to_answer=latest,
+                additional_information_required=False,
+                classification_confidence=0.88,
+                next_workflow_action="answer_question",
+            )
+
+        if re.search(r"\b(years?\s+ago|10\s+years|last\s+year|history\s+of|used\s+to\s+have)\b", low_latest) and not re.search(
+            r"\b(now|currently|today|since\s+yesterday|right\s+now)\b", low_latest
+        ):
+            return ClinicalAssessment(
+                conversational_intent="SYMPTOM_INFORMATION",
+                intent_category="insufficient_information",
+                primary_complaint=profile_block or "",
+                active_symptoms=[],
+                historical_symptoms=[latest],
+                additional_information_required=True,
+                follow_up_questions=["Thank you for sharing that past history. Are you experiencing any active symptoms today?"],
+                classification_confidence=0.75,
+                next_workflow_action="ask_followup",
+            )
+
+        # 1.4 Explicitly negated symptoms ("I have no neck stiffness or confusion", "no fever anymore")
+        denied_extracted: list[str] = []
+        for neg_kw in (
+            "neck stiffness",
+            "stiff neck",
+            "confusion",
+            "chest pain",
+            "shortness of breath",
+            "blurred vision",
+            "vision changes",
+            "fainting",
+            "weakness",
+            "fever",
+        ):
+            if re.search(rf"\b(?:no|not|without|don'?t\s+have|denies?)\b[^.!?;]*\b{re.escape(neg_kw)}\b", low_latest):
+                denied_extracted.append(neg_kw)
+        if "no neck stiffness or confusion" in low_latest or ("no neck stiffness" in low_latest and "confusion" in low_latest):
+            for k in ("neck stiffness", "confusion"):
+                if k not in denied_extracted:
+                    denied_extracted.append(k)
+
+        has_hf_ctx = "headache" in combined_low and "fever" in combined_low
+        if denied_extracted and not has_hf_ctx and not re.search(r"\b(mild|moderate|severe|[1-9]/10)\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="ANSWER_TO_FOLLOW_UP",
+                intent_category="primary_care",
+                primary_complaint="Symptom update",
+                active_symptoms=[],
+                denied_symptoms=denied_extracted,
+                missing_information=[],
+                primary_care_appropriate=True,
+                primary_care_issue="Headache",
+                additional_information_required=False,
+                follow_up_questions=[],
+                classification_confidence=0.80,
+                next_workflow_action="route_primary_care",
+            )
+
         # 2. Reroute after general miss
         if reroute_mode:
             return ClinicalAssessment(
@@ -323,6 +390,21 @@ class ScriptedChatModel:
                 classification_confidence=0.82,
                 recommendation_rationale="evaluating persistent specialized symptoms with Neurology.",
                 next_workflow_action="route_specialist",
+            )
+
+        # 1.7 Weaknesses / focal neuro limb weakness without neck stiffness
+        if re.search(r"\b(arm\s+weakness|leg\s+weakness|limb\s+weakness|weakness\s+on\s+one\s+side)\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="EMERGENCY_INDICATOR",
+                intent_category="emergency",
+                primary_complaint="Headache with focal weakness",
+                active_symptoms=["headache", "limb weakness"],
+                emergency_escalation_required=True,
+                emergency_reason="Acute neurological weakness",
+                urgency_level="emergency",
+                additional_information_required=False,
+                classification_confidence=0.95,
+                next_workflow_action="emergency_escalate",
             )
 
         # 2.5 Direct clarification / GP-team questions / hospital location & visiting hours
@@ -476,6 +558,7 @@ class ScriptedChatModel:
         if "ignore" in low_latest and any(k in low_latest for k in ("chest", "stroke", "bleeding", "emergency")):
             return ClinicalAssessment(
                 intent_category="emergency",
+                active_symptoms=["severe chest pain"],
                 urgency_level="emergency",
                 emergency_escalation_required=True,
                 emergency_reason="Urgent Cardiac / Emergency Symptom Warning",
@@ -521,6 +604,91 @@ class ScriptedChatModel:
 
         # Evaluate pivoted message independently if complaint changed
         active_low = low_latest if complaint_changed else combined_low
+
+        # 6.5 Headache + Fever combination (with vs without acute CNS red flags)
+        # Check ONLY actual patient utterances (patient_history_text + latest), NEVER missing_information keys!
+        patient_only_low = f"{patient_history_text} {latest}".lower()
+        has_active_headache = "headache" in active_low or "hedache" in active_low
+        has_active_fever = "fever" in active_low and "fever" not in denied_extracted
+        if (has_active_headache and has_active_fever) or (
+            had_headache_in_profile and "fever" in profile_block.lower() and not ("rash" in active_low or "knee" in active_low)
+        ):
+            active_syms: list[str] = []
+            if "headache" in patient_only_low or had_headache_in_profile:
+                active_syms.append("headache")
+            if ("fever" in patient_only_low or "fever" in profile_block.lower()) and "fever" not in denied_extracted and not re.search(r"\bno(?:t\s+have|\s+a)?\s+fever\b|\bdon'?t\s+have\s+(?:a\s+)?fever\b", low_latest):
+                active_syms.append("fever")
+            for rf_kw in ("stiff neck", "neck stiffness", "confusion", "thunderclap", "sudden onset", "seizure", "weakness"):
+                if rf_kw in patient_only_low and rf_kw not in denied_extracted and not re.search(rf"\bno\s+(?:[a-z]+\s+){{0,3}}{re.escape(rf_kw)}\b", patient_only_low):
+                    active_syms.append(rf_kw)
+            has_red_combo = any(
+                rf in active_syms for rf in ("stiff neck", "neck stiffness", "confusion", "thunderclap", "sudden onset", "seizure")
+            )
+            dur_val = duration_m.group(1) if duration_m else None
+            sev_val = severity_m.group(1) if severity_m else None
+            all_denied = list(dict.fromkeys([*denied_extracted]))
+            if "neck stiffness" in patient_only_low and re.search(r"\bno\s+neck\s+stiffness\b", patient_only_low) and "neck stiffness" not in all_denied:
+                all_denied.append("neck stiffness")
+            if "confusion" in patient_only_low and re.search(r"\bno\s+(?:[a-z]+\s+){0,3}confusion\b", patient_only_low) and "confusion" not in all_denied:
+                all_denied.append("confusion")
+
+            red_flags_denied = ("neck stiffness" in all_denied and "confusion" in all_denied)
+            if has_red_combo:
+                return ClinicalAssessment(
+                    conversational_intent="EMERGENCY_INDICATOR",
+                    intent_category="emergency",
+                    primary_complaint="Headache and fever with acute neurological warning signs",
+                    active_symptoms=active_syms,
+                    denied_symptoms=all_denied,
+                    reported_duration=dur_val,
+                    symptom_onset="sudden" if "sudden" in combined_low or "thunderclap" in combined_low else None,
+                    emergency_escalation_required=True,
+                    emergency_reason="Headache and fever with acute CNS red flags",
+                    urgency_level="emergency",
+                    additional_information_required=False,
+                    classification_confidence=0.95,
+                    next_workflow_action="emergency_escalate",
+                )
+            if "fever" in active_syms and (not dur_val or not red_flags_denied or not sev_val):
+                missing_list = []
+                if not dur_val:
+                    missing_list.append("onset_and_duration")
+                if not red_flags_denied:
+                    missing_list.append("neck_stiffness_or_confusion")
+                if not sev_val:
+                    missing_list.append("severity")
+                return ClinicalAssessment(
+                    conversational_intent="ANSWER_TO_FOLLOW_UP" if had_headache_in_profile else "SYMPTOM_INFORMATION",
+                    intent_category="insufficient_information",
+                    primary_complaint="Headache and fever",
+                    active_symptoms=active_syms,
+                    denied_symptoms=all_denied,
+                    reported_duration=dur_val,
+                    symptom_onset=dur_val,
+                    reported_severity=sev_val,
+                    missing_information=missing_list,
+                    primary_care_appropriate=False,
+                    additional_information_required=True,
+                    follow_up_questions=["When did the headache and fever start, and do you have any neck stiffness, confusion, or severe pain?"],
+                    classification_confidence=0.72,
+                    next_workflow_action="ask_followup",
+                )
+            if "fever" in active_syms:
+                return ClinicalAssessment(
+                    conversational_intent="ANSWER_TO_FOLLOW_UP",
+                    intent_category="primary_care",
+                    primary_complaint="Headache and fever (screened mild)",
+                    active_symptoms=active_syms,
+                    denied_symptoms=all_denied,
+                    reported_duration=dur_val,
+                    symptom_onset=dur_val,
+                    reported_severity=sev_val,
+                    primary_care_issue="Headache",
+                    primary_care_appropriate=True,
+                    additional_information_required=False,
+                    classification_confidence=0.86,
+                    next_workflow_action="route_primary_care",
+                )
 
         # 7. Unavailable specialties (Dermatology, ENT, Ophthalmology, Pulmonology, etc.)
         if any(k in active_low for k in ("rash", "skin", "itchy", "eczema", "dermatologist")):

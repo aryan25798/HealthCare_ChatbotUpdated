@@ -7,6 +7,7 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
+from backend.agents.clinical_policy import evaluate_clinical_policy
 from backend.agents.domain_guard import (
     build_out_of_scope_response,
     validate_domain,
@@ -117,16 +118,14 @@ Hospital Capabilities:
 - Primary-Care Categories: {supported_issues}
 
 RULES:
-1. INTENT FIRST: Classify `conversational_intent` from the latest turn:
-   - `ASK_CLARIFICATION` / `REQUEST_DOCTOR_EXPLANATION` / `GENERAL_HOSPITAL_QUESTION`: patient asks a direct question ("What is the problem with GP team?", "Why Neurology?", "Where is hospital located?") -> `next_workflow_action='answer_question'`, set `direct_question_to_answer`. Do NOT re-trigger doctors.
-   - `REQUEST_GENERAL_PHYSICIAN` / `CARE_PATHWAY_PREFERENCE`: patient asks for GP / normal / family doctor or general medicine -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`. Honor safe preferences.
-   - Patient declines a specialist without picking GP ("I don't want a neurologist") -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
-   - `REQUEST_DIFFERENT_DOCTOR`: wants alternatives in current department -> `next_workflow_action='switch_doctor'`.
-   - `UNRELATED_QUERY`: vet/animal, coding, trivia, politics -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
-2. EMERGENCY: Red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures) -> `emergency_escalation_required=True`, `urgency_level='emergency'`, `next_workflow_action='emergency_escalate'`.
-3. SAFETY SCREENING: Severe 9-10/10 symptoms (e.g. 10/10 headache) or new neurological changes ("now blurred vision") require red-flag screening (`requires_urgent_safety_screening=True`, `next_workflow_action='safety_screen'`) unless cleared (`safety_warning_signs_cleared=True`).
-4. SPECIALTY ACCURACY: Only choose `primary_care` unprompted for acute mild issues, OR when explicitly requested by patient. Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`. Unsupported (`Dermatology`, `ENT`, `Ophthalmology`) -> keep true name in `possible_specialties`.
-5. Ask 1-2 targeted questions if context is missing (`ask_followup`). Never diagnose or invent policy."""
+1. FACT SEPARATION: Put current symptoms into `active_symptoms`, explicitly denied ones into `denied_symptoms` (e.g. "no neck stiffness" -> `denied_symptoms=['neck stiffness']`), past resolved history into `historical_symptoms`, and hypotheticals into `hypothetical_symptoms`. List missing facts in `missing_information` — NEVER convert denied, historical, or missing items into `active_symptoms`.
+2. INTENT FIRST:
+   - `ASK_CLARIFICATION` / `REQUEST_DOCTOR_EXPLANATION` / `GENERAL_HOSPITAL_QUESTION`: direct questions ("What is wrong with GP?", "Why Neurology?", "Where is hospital located?") -> `next_workflow_action='answer_question'`, set `direct_question_to_answer`.
+   - `REQUEST_GENERAL_PHYSICIAN` / `CARE_PATHWAY_PREFERENCE`: explicit request for GP / normal / family doctor or general medicine -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`.
+   - Rejecting specialist without picking GP -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
+   - `UNRELATED_QUERY`: vet/animal, coding, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
+3. EMERGENCY & SAFETY: Only set `emergency_escalation_required=True` for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever WITHOUT red flags -> set `additional_information_required=True`, `next_workflow_action='ask_followup'`. Severe 9-10/10 pain or new vision changes -> `requires_urgent_safety_screening=True`.
+4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; acute mild uncomplicated -> `primary_care`. Never diagnose."""
 
 
 def _symptom_group(text: str) -> str | None:
@@ -265,19 +264,70 @@ def _format_recent_history(state: HospitalAgentState, max_turns: int = 8) -> str
     return "\n".join(lines) if lines else "None"
 
 
+def _merge_list_unique(existing: list[str], incoming: list[str]) -> list[str]:
+    merged = [str(x).strip() for x in existing if str(x).strip()]
+    seen = {x.lower() for x in merged}
+    for item in incoming or []:
+        clean = str(item).strip()
+        if clean and clean.lower() not in seen:
+            merged.append(clean)
+            seen.add(clean.lower())
+    return merged
+
+
 def _merge_clinical_profile(
     prev_profile: dict[str, Any], assessment: ClinicalAssessment, reset: bool
 ) -> dict[str, Any]:
     base: dict[str, Any] = {} if reset else dict(prev_profile or {})
     if assessment.primary_complaint:
         base["primary_complaint"] = assessment.primary_complaint
-    existing_assoc = list(base.get("associated_symptoms") or [])
-    for sym in assessment.associated_symptoms:
-        s_clean = sym.strip()
-        if s_clean and s_clean.lower() not in {x.lower() for x in existing_assoc}:
-            existing_assoc.append(s_clean)
+
+    existing_assoc = _merge_list_unique(
+        list(base.get("associated_symptoms") or []), assessment.associated_symptoms
+    )
     if existing_assoc:
         base["associated_symptoms"] = existing_assoc
+
+    # Merge denied symptoms and remove any active symptoms that the patient newly denied
+    denied = _merge_list_unique(
+        list(base.get("denied_symptoms") or []), assessment.denied_symptoms
+    )
+    active = _merge_list_unique(
+        list(base.get("active_symptoms") or []), assessment.active_symptoms
+    )
+    denied_low = [d.lower() for d in denied]
+    if denied_low:
+        active = [
+            a
+            for a in active
+            if not any(d == a.lower() or d in a.lower() for d in denied_low)
+        ]
+        base["denied_symptoms"] = denied
+    if active:
+        base["active_symptoms"] = active
+    elif "active_symptoms" in base:
+        base["active_symptoms"] = []
+
+    historical = _merge_list_unique(
+        list(base.get("historical_symptoms") or []), assessment.historical_symptoms
+    )
+    if historical:
+        base["historical_symptoms"] = historical
+
+    hypothetical = _merge_list_unique(
+        list(base.get("hypothetical_symptoms") or []), assessment.hypothetical_symptoms
+    )
+    if hypothetical:
+        base["hypothetical_symptoms"] = hypothetical
+
+    risk_factors = _merge_list_unique(
+        list(base.get("relevant_risk_factors") or []), assessment.relevant_risk_factors
+    )
+    if risk_factors:
+        base["relevant_risk_factors"] = risk_factors
+
+    if assessment.symptom_onset:
+        base["symptom_onset"] = assessment.symptom_onset
     if assessment.reported_duration:
         base["reported_duration"] = assessment.reported_duration
     if assessment.reported_frequency:
@@ -288,6 +338,10 @@ def _merge_clinical_profile(
         base["progression"] = assessment.progression
     if assessment.relevant_context:
         base["relevant_context"] = assessment.relevant_context
+    if assessment.missing_information:
+        base["missing_information"] = list(assessment.missing_information)
+    if assessment.clinical_uncertainties:
+        base["clinical_uncertainties"] = list(assessment.clinical_uncertainties)
     return base
 
 
@@ -561,19 +615,87 @@ async def agent1_orchestrator_node(
             **telemetry,
         }
 
-    # 8. Secondary LLM Emergency Escalation (overrides confidence thresholds and normal routing!)
-    if (
+    # 8. Deterministic Clinical Safety Policy Engine Validation (prevents BOTH over-escalation & under-escalation)
+    pref_update = (
+        assessment.patient_pathway_preference
+        if assessment.patient_pathway_preference != "none"
+        else prev_preference
+    )
+    newly_cleared_safety = bool(assessment.safety_warning_signs_cleared)
+    reiterated_gp_after_safety = (
+        prev_stage == "SAFETY_ASSESSMENT"
+        and prev_preference == "general_physician"
+        and assessment.patient_pathway_preference == "general_physician"
+    )
+    active_doctor_new_redflag = bool(
+        retrieved_doctors and assessment.requires_urgent_safety_screening
+    )
+    safety_screened_now = (
+        False
+        if active_doctor_new_redflag
+        else (prev_safety_screened or newly_cleared_safety or reiterated_gp_after_safety)
+    )
+
+    reset_intake = bool(
+        complaint_changed_heuristic
+        or assessment.complaint_changed
+        or state.get("booking_confirmed")
+    )
+    if reset_intake:
+        intake_turns = 0
+        retrieved_doctors = []
+        safety_screened_now = bool(newly_cleared_safety)
+        pref_update = (
+            assessment.patient_pathway_preference
+            if assessment.patient_pathway_preference != "none"
+            else None
+        )
+    merged_profile = _merge_clinical_profile(prev_profile, assessment, reset=reset_intake)
+    chief_complaint = merged_profile.get("primary_complaint") or prev_complaint or safe_user_input
+
+    llm_emerg_flag = bool(
         assessment.emergency_escalation_required
         or assessment.urgency_level == "emergency"
         or assessment.next_workflow_action == "emergency_escalate"
-    ):
+    )
+    policy_dec = evaluate_clinical_policy(
+        active_symptoms=merged_profile.get("active_symptoms") or [],
+        denied_symptoms=merged_profile.get("denied_symptoms") or [],
+        historical_symptoms=merged_profile.get("historical_symptoms") or [],
+        hypothetical_symptoms=merged_profile.get("hypothetical_symptoms") or [],
+        reported_duration=merged_profile.get("reported_duration"),
+        symptom_onset=merged_profile.get("symptom_onset"),
+        reported_severity=merged_profile.get("reported_severity"),
+        additional_information_required=assessment.additional_information_required,
+        missing_information=assessment.missing_information,
+        clinical_uncertainties=assessment.clinical_uncertainties,
+        llm_emergency_flag=llm_emerg_flag,
+        requires_urgent_screening=_needs_urgent_safety_screening(
+            assessment, merged_profile, chief_complaint, user_input
+        ),
+        safety_screened=safety_screened_now,
+        safety_warning_signs_cleared=newly_cleared_safety,
+        patient_preference=pref_update if pref_update != "none" else None,
+        user_input=user_input,
+    )
+
+    if policy_dec.disposition == "EMERGENCY":
         emerg_update = build_emergency_state_update(
-            assessment.emergency_reason or "Urgent Clinical Warning Sign"
+            policy_dec.emergency_category
+            or assessment.emergency_reason
+            or "Urgent Clinical Warning Sign"
         )
         return {
             **emerg_update,
             **telemetry,
-            "agent_route": "agent1_emergency_escalation",
+            "conversational_intent": "EMERGENCY_INDICATOR",
+            "prev_workflow_stage": prev_stage,
+            "care_disposition": "EMERGENCY",
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
+            "transition_reason": f"policy_emergency:{policy_dec.emergency_category or 'red_flag'}",
+            "last_user_message": user_input,
+            "agent_route": "agent1_policy_emergency_escalation",
         }
 
     # 9. Patient explicitly requested human hospital staff
@@ -626,6 +748,8 @@ async def agent1_orchestrator_node(
             "clinical_assessment": assessment.model_dump(),
             "classification_confidence": assessment.classification_confidence,
             "prev_workflow_stage": prev_stage,
+            "care_disposition": "ROUTINE_CARE",
+            "policy_rationale": "Hospital operational or clarification response.",
             "workflow_stage": "COMPLAINT_UNDERSTANDING"
             if resp_kind == "conversational"
             else "CARE_COORDINATION",
@@ -643,45 +767,7 @@ async def agent1_orchestrator_node(
             **telemetry,
         }
 
-    # 10.5 Clinical Safety Screening Gate (e.g. 10/10 headache OR newly emerging blurred vision)
-    newly_cleared_safety = bool(assessment.safety_warning_signs_cleared)
-    reiterated_gp_after_safety = (
-        prev_stage == "SAFETY_ASSESSMENT"
-        and prev_preference == "general_physician"
-        and assessment.patient_pathway_preference == "general_physician"
-    )
-    active_doctor_new_redflag = bool(
-        retrieved_doctors and assessment.requires_urgent_safety_screening
-    )
-    safety_screened_now = (
-        False
-        if active_doctor_new_redflag
-        else (prev_safety_screened or newly_cleared_safety or reiterated_gp_after_safety)
-    )
-
-    pref_update = (
-        assessment.patient_pathway_preference
-        if assessment.patient_pathway_preference != "none"
-        else prev_preference
-    )
-
-    # 11. Handle complaint pivot OR post-booking new symptoms -> update cumulative clinical profile
-    reset_intake = bool(
-        complaint_changed_heuristic
-        or assessment.complaint_changed
-        or state.get("booking_confirmed")
-    )
-    if reset_intake:
-        intake_turns = 0
-        retrieved_doctors = []
-        safety_screened_now = bool(newly_cleared_safety)
-        pref_update = (
-            assessment.patient_pathway_preference
-            if assessment.patient_pathway_preference != "none"
-            else None
-        )
-    merged_profile = _merge_clinical_profile(prev_profile, assessment, reset=reset_intake)
-    chief_complaint = merged_profile.get("primary_complaint") or prev_complaint or safe_user_input
+    # 10.5 Reconcile complaint-change reset & policy-mandated NEEDS_MORE_INFORMATION / SAFETY_ASSESSMENT
     reset_roster_fields: dict[str, Any] = (
         {
             "retrieved_doctors": [],
@@ -695,16 +781,22 @@ async def agent1_orchestrator_node(
         else {}
     )
 
-    needs_safety = _needs_urgent_safety_screening(
-        assessment, merged_profile, chief_complaint, user_input
-    )
-    if needs_safety and not safety_screened_now:
+    if (
+        policy_dec.disposition == "NEEDS_MORE_INFORMATION"
+        and policy_dec.requires_safety_screening_ui
+        and not safety_screened_now
+    ):
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "emergency_category": None,
             "conversational_intent": assessment.conversational_intent,
             "patient_preference": pref_update,
             "safety_screened": False,
             "safety_urgency": "urgent",
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
             "intent": "Specialised",
             "care_pathway": "safety_screening",
             "clinical_profile": merged_profile,
@@ -728,6 +820,80 @@ async def agent1_orchestrator_node(
             **telemetry,
         }
 
+    # Policy-mandated safety combination screening (e.g. Headache + Fever missing neck stiffness / onset / confusion)
+    if (
+        policy_dec.disposition == "NEEDS_MORE_INFORMATION"
+        and policy_dec.recommended_questions
+    ):
+        if assessment.refuses_followup or _REFUSES_FOLLOWUP_RE.search(user_input):
+            return {
+                "domain_allowed": True,
+                "emergency_flag": False,
+                "conversational_intent": assessment.conversational_intent,
+                "care_disposition": "NEEDS_MORE_INFORMATION",
+                "policy_rationale": policy_dec.rationale,
+                "policy_override": policy_dec.policy_override,
+                "fallback_triggered": True,
+                "care_pathway": "human_review",
+                "human_review_reason": "Because safety screening questions could not be completed, speaking with our Care Desk ensures safe coordination.",
+                "clinical_profile": merged_profile,
+                "clinical_assessment": assessment.model_dump(),
+                "classification_confidence": float(assessment.classification_confidence),
+                "prev_workflow_stage": prev_stage,
+                "workflow_stage": "HANDOFF_REQUIRED",
+                "response_type": "operational_error",
+                "transition_reason": "policy_safety_followup_refused_human_review",
+                "last_user_message": user_input,
+                "mcp_server_used": "none",
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
+                "retrieved_doctors": [],
+                "guidance_steps": [],
+                "next_route": "agent3_coordinator",
+                "agent_route": "agent1_policy_refuse_human_review",
+                **reset_roster_fields,
+                **telemetry,
+            }
+        if intake_turns < settings.max_intake_followup_turns:
+            return {
+                "domain_allowed": True,
+                "emergency_flag": False,
+                "emergency_category": None,
+                "conversational_intent": assessment.conversational_intent,
+                "patient_preference": pref_update,
+                "safety_screened": safety_screened_now,
+                "care_disposition": policy_dec.disposition,
+                "policy_rationale": policy_dec.rationale,
+                "policy_override": policy_dec.policy_override,
+                "intent": "General",
+                "care_pathway": "clarification",
+                "clinical_profile": merged_profile,
+                "clinical_assessment": assessment.model_dump(),
+                "classification_confidence": float(assessment.classification_confidence),
+                "confidence_band": "MEDIUM",
+                "chief_complaint": chief_complaint,
+                "followup_question": policy_dec.recommended_questions[0],
+                "intake_turn_count": intake_turns + 1,
+                "prev_workflow_stage": prev_stage,
+                "workflow_stage": "FOLLOW_UP_REQUIRED",
+                "response_type": "clarification",
+                "transition_reason": "policy_missing_safety_fields",
+                "last_user_message": user_input,
+                "mcp_server_used": "none",
+                "doctor_switch_requested": False,
+                "fallback_triggered": False,
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
+                "reroute_reason": None,
+                "retrieved_doctors": [],
+                "rejected_doctors": [],
+                "guidance_steps": [],
+                "selected_doctor": None,
+                "next_route": "agent3_coordinator",
+                "agent_route": "agent1_policy_safety_followup",
+                **telemetry,
+            }
+
     # 11.2 Doctor switch via semantic intent ("show me different doctors")
     if (
         (
@@ -743,6 +909,8 @@ async def agent1_orchestrator_node(
             "patient_preference": pref_update,
             "safety_screened": safety_screened_now,
             "doctor_switch_requested": True,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
             "fallback_triggered": False,
             "prev_workflow_stage": prev_stage,
             "workflow_stage": "APPOINTMENT_SELECTION",
@@ -767,6 +935,8 @@ async def agent1_orchestrator_node(
             "safety_screened": safety_screened_now,
             "intent": "General",
             "care_pathway": "preference_clarification",
+            "care_disposition": "NEEDS_MORE_INFORMATION",
+            "policy_rationale": policy_dec.rationale,
             "clinical_profile": merged_profile,
             "clinical_assessment": assessment.model_dump(),
             "chief_complaint": chief_complaint,
@@ -807,6 +977,9 @@ async def agent1_orchestrator_node(
         ):
             return {
                 "domain_allowed": True,
+                "emergency_flag": False,
+                "care_disposition": policy_dec.disposition,
+                "policy_rationale": policy_dec.rationale,
                 "conversational_intent": assessment.conversational_intent,
                 "patient_preference": "general_physician",
                 "safety_screened": safety_screened_now,
@@ -827,6 +1000,10 @@ async def agent1_orchestrator_node(
 
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
             "conversational_intent": "REQUEST_GENERAL_PHYSICIAN",
             "patient_preference": "general_physician",
             "safety_screened": safety_screened_now,
@@ -956,6 +1133,10 @@ async def agent1_orchestrator_node(
             if not (supported_targets or unsupported_targets or (assessment.primary_care_appropriate and conf_band != "LOW")):
                 return {
                     "domain_allowed": True,
+                    "emergency_flag": False,
+                    "care_disposition": "NEEDS_MORE_INFORMATION",
+                    "policy_rationale": policy_dec.rationale,
+                    "policy_override": policy_dec.policy_override,
                     "fallback_triggered": True,
                     "care_pathway": "human_review",
                     "human_review_reason": "Because symptoms remain unclear without additional context, speaking directly with our Care Desk ensures safe guidance.",
@@ -981,6 +1162,10 @@ async def agent1_orchestrator_node(
                 )
                 return {
                     "domain_allowed": True,
+                    "emergency_flag": False,
+                    "care_disposition": "NEEDS_MORE_INFORMATION",
+                    "policy_rationale": policy_dec.rationale,
+                    "policy_override": policy_dec.policy_override,
                     "conversational_intent": assessment.conversational_intent,
                     "intent": "Specialised" if supported_targets else ("General" if assessment.primary_care_appropriate else "Non-medical"),
                     "care_pathway": "clarification",
@@ -1018,6 +1203,10 @@ async def agent1_orchestrator_node(
             if conf_band == "LOW" or assessment.intent_category == "insufficient_information":
                 return {
                     "domain_allowed": True,
+                    "emergency_flag": False,
+                    "care_disposition": "NEEDS_MORE_INFORMATION",
+                    "policy_rationale": policy_dec.rationale,
+                    "policy_override": policy_dec.policy_override,
                     "conversational_intent": assessment.conversational_intent,
                     "fallback_triggered": True,
                     "care_pathway": "human_review",
@@ -1045,6 +1234,9 @@ async def agent1_orchestrator_node(
     if reroute_reason and not supported_targets and not unsupported_targets:
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
             "fallback_triggered": True,
             "care_pathway": "human_review",
             "human_review_reason": f"We could not match a verified department automatically ({reroute_reason}). Our Care Desk can assist you directly.",
@@ -1075,6 +1267,9 @@ async def agent1_orchestrator_node(
         ):
             return {
                 "domain_allowed": True,
+                "emergency_flag": False,
+                "care_disposition": policy_dec.disposition,
+                "policy_rationale": policy_dec.rationale,
                 "conversational_intent": assessment.conversational_intent,
                 "care_pathway": "direct_answer",
                 "direct_question_topic": "Confirm previously displayed specialist options",
@@ -1092,6 +1287,10 @@ async def agent1_orchestrator_node(
             }
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
             "conversational_intent": assessment.conversational_intent,
             "patient_preference": pref_update,
             "safety_screened": safety_screened_now,
@@ -1130,6 +1329,9 @@ async def agent1_orchestrator_node(
         ):
             return {
                 "domain_allowed": True,
+                "emergency_flag": False,
+                "care_disposition": policy_dec.disposition,
+                "policy_rationale": policy_dec.rationale,
                 "conversational_intent": assessment.conversational_intent,
                 "care_pathway": "direct_answer",
                 "direct_question_topic": "Confirm previously displayed specialist options",
@@ -1147,6 +1349,10 @@ async def agent1_orchestrator_node(
             }
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
             "conversational_intent": assessment.conversational_intent,
             "patient_preference": pref_update,
             "safety_screened": safety_screened_now,
@@ -1179,6 +1385,9 @@ async def agent1_orchestrator_node(
     if unsupported_targets and not supported_targets:
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
             "intent": "Specialised",
             "care_pathway": "unavailable_specialty",
             "target_specialties": [],
@@ -1215,6 +1424,9 @@ async def agent1_orchestrator_node(
         ):
             return {
                 "domain_allowed": True,
+                "emergency_flag": False,
+                "care_disposition": policy_dec.disposition,
+                "policy_rationale": policy_dec.rationale,
                 "conversational_intent": assessment.conversational_intent,
                 "care_pathway": "direct_answer",
                 "direct_question_topic": "Confirm previously displayed primary-care options",
@@ -1232,6 +1444,10 @@ async def agent1_orchestrator_node(
             }
         return {
             "domain_allowed": True,
+            "emergency_flag": False,
+            "care_disposition": policy_dec.disposition,
+            "policy_rationale": policy_dec.rationale,
+            "policy_override": policy_dec.policy_override,
             "conversational_intent": assessment.conversational_intent,
             "patient_preference": pref_update,
             "safety_screened": safety_screened_now,
@@ -1263,6 +1479,10 @@ async def agent1_orchestrator_node(
     # Case D: Uncertain / low-confidence catch -> Human Review (NEVER General Physician!)
     return {
         "domain_allowed": True,
+        "emergency_flag": False,
+        "care_disposition": "NEEDS_MORE_INFORMATION" if policy_dec.disposition == "NEEDS_MORE_INFORMATION" else policy_dec.disposition,
+        "policy_rationale": policy_dec.rationale,
+        "policy_override": policy_dec.policy_override,
         "fallback_triggered": True,
         "care_pathway": "human_review",
         "human_review_reason": assessment.recommendation_rationale

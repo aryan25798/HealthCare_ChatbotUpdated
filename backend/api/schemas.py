@@ -44,6 +44,8 @@ class ChatResponse(BaseModel):
     workflow_stage: str = "INITIAL"
     response_type: str = "conversational"
     care_pathway: str | None = None
+    care_disposition: str | None = None
+    policy_rationale: str | None = None
     conversational_intent: str | None = None
     transition_reason: str | None = None
     possible_specialties: list[str] = Field(default_factory=list)

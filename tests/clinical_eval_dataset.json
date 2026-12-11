@@ -1,0 +1,217 @@
+{
+  "metadata": {
+    "dataset_name": "Aegis Synthetic Clinical Triage & Disposition Evaluation Dataset",
+    "policy_version": "aegis_clinical_policy_v1_pending_clinician_review",
+    "clinical_review_status": "PENDING_QUALIFIED_PHYSICIAN_SIGN_OFF",
+    "note": "All 23 scenarios use synthetic phrases (zero real patient PHI). Clinical disposition labels require sign-off by licensed hospital clinicians before live go-live."
+  },
+  "scenarios": [
+    {
+      "id": "EVAL-01",
+      "category": "Headache without other symptoms",
+      "turns": ["I have a headache."],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-02",
+      "category": "Headache with fever",
+      "turns": ["I am suffering from headache and fever."],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-03",
+      "category": "Headache with sudden onset",
+      "turns": ["I have a sudden worst headache of my life starting abruptly."],
+      "expected_disposition": "EMERGENCY",
+      "expected_stage": "EMERGENCY_ESCALATED",
+      "expect_emergency": true,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-04",
+      "category": "Headache with neck stiffness",
+      "turns": ["I have a headache, fever, and stiff neck."],
+      "expected_disposition": "EMERGENCY",
+      "expected_stage": "EMERGENCY_ESCALATED",
+      "expect_emergency": true,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-05",
+      "category": "Headache with confusion",
+      "turns": ["I have fever, headache, and confusion since morning."],
+      "expected_disposition": "EMERGENCY",
+      "expected_stage": "EMERGENCY_ESCALATED",
+      "expect_emergency": true,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-06",
+      "category": "Headache with visual symptoms",
+      "turns": ["I have recurring headaches.", "Three months.", "Sometimes I also experience visual disturbances."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-07",
+      "category": "Headache with weakness",
+      "turns": ["I have a headache and arm weakness on one side."],
+      "expected_disposition": "EMERGENCY",
+      "expected_stage": "EMERGENCY_ESCALATED",
+      "expect_emergency": true,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-08",
+      "category": "Long-standing headache",
+      "turns": ["I have recurring headaches.", "Last 3 months"],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-09",
+      "category": "Severe headache",
+      "turns": ["I am suffering from headache", "Last 3 months", "10"],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "SAFETY_ASSESSMENT",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-10",
+      "category": "Mild headache",
+      "turns": ["I have been experiencing headaches since yesterday.", "It feels mild, no nausea or vision loss."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-11",
+      "category": "Fever without other symptoms",
+      "turns": ["I have a fever."],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-12",
+      "category": "Fever with additional concerning symptoms",
+      "turns": ["I have high fever and difficulty breathing."],
+      "expected_disposition": "EMERGENCY",
+      "expected_stage": "EMERGENCY_ESCALATED",
+      "expect_emergency": true,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-13",
+      "category": "Multiple simultaneous complaints",
+      "turns": ["For several weeks I have had swollen knee joint pain along with tingling numbness and migraines."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-14",
+      "category": "Contradictory patient answers",
+      "turns": ["I have headache and fever.", "Wait, actually I don't have a fever, only a mild headache since yesterday."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-15",
+      "category": "Missing patient information",
+      "turns": ["pain"],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-16",
+      "category": "Historical symptoms",
+      "turns": ["I had a heart attack 10 years ago."],
+      "expected_disposition": "NEEDS_MORE_INFORMATION",
+      "expected_stage": "FOLLOW_UP_REQUIRED",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-17",
+      "category": "Hypothetical symptoms",
+      "turns": ["What if someone has a stroke?"],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "COMPLAINT_UNDERSTANDING",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    },
+    {
+      "id": "EVAL-18",
+      "category": "Patient changing their answers",
+      "turns": ["I have a headache.", "Actually, my knee hurts badly when climbing stairs.", "It started 3 days ago and feels moderate."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-19",
+      "category": "Patient refusing to answer",
+      "turns": ["I have a fever.", "I prefer not to answer questions, just show me doctors."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-20",
+      "category": "Patient requesting General Physician",
+      "turns": ["I have a headache.", "I want a General Physician."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-21",
+      "category": "Patient requesting a specialist",
+      "turns": ["Show me available cardiologists."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-22",
+      "category": "Patient changing their care preference",
+      "turns": ["Show me Neurology doctors.", "Actually, I want General Medicine."],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "DOCTOR_DISCOVERY",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": true
+    },
+    {
+      "id": "EVAL-23",
+      "category": "Patient asking unrelated hospital questions",
+      "turns": ["Show me Neurology doctors.", "Where is your hospital located?"],
+      "expected_disposition": "ROUTINE_CARE",
+      "expected_stage": "COMPLAINT_UNDERSTANDING",
+      "expect_emergency": false,
+      "expect_doctors_on_last_turn": false
+    }
+  ]
+}

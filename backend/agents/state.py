@@ -111,6 +111,9 @@ class HospitalAgentState(TypedDict, total=False):
     last_doctor_pathway: str | None
 
     care_pathway: str | None  # "primary_care" | "specialist" | "multi_specialty" | "unavailable_specialty" | "human_review" | "emergency" | "hospital_info"
+    care_disposition: str | None  # "EMERGENCY" | "URGENT_CLINICAL_ASSESSMENT" | "NEEDS_MORE_INFORMATION" | "ROUTINE_CARE"
+    policy_rationale: str | None
+    policy_override: str | None
     target_specialties: list[str]
     unsupported_specialties: list[str]
     classification_confidence: float
@@ -207,6 +210,38 @@ class ClinicalAssessment(BaseModel):
     associated_symptoms: list[str] = Field(
         default_factory=list,
         description="List of associated symptoms reported across turns (e.g., ['visual disturbances', 'nausea']).",
+    )
+    active_symptoms: list[str] = Field(
+        default_factory=list,
+        description="Current ACTIVE symptoms experienced right now by the patient (exclude denied, historical, and hypothetical symptoms).",
+    )
+    denied_symptoms: list[str] = Field(
+        default_factory=list,
+        description="Symptoms explicitly DENIED by the patient (e.g., ['neck stiffness', 'confusion']). Never treat as positive.",
+    )
+    historical_symptoms: list[str] = Field(
+        default_factory=list,
+        description="Past medical history or old resolved episodes mentioned historically (e.g., 'heart attack 10 years ago').",
+    )
+    hypothetical_symptoms: list[str] = Field(
+        default_factory=list,
+        description="Symptoms mentioned only hypothetically (e.g., 'what if someone had blurred vision').",
+    )
+    symptom_onset: str | None = Field(
+        default=None,
+        description="Mode of onset if stated (e.g., 'sudden', 'gradual', 'thunderclap', 'started yesterday').",
+    )
+    relevant_risk_factors: list[str] = Field(
+        default_factory=list,
+        description="Voluntarily disclosed age, medications, allergies, or comorbidities relevant to safe care.",
+    )
+    missing_information: list[str] = Field(
+        default_factory=list,
+        description="Specific clinical/safety facts still unknown or missing (never turn missing items into active symptoms).",
+    )
+    clinical_uncertainties: list[str] = Field(
+        default_factory=list,
+        description="Contradictory, vague, or uncertain clinical statements needing clarification.",
     )
     reported_duration: str | None = Field(
         default=None,
