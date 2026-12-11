@@ -287,3 +287,21 @@ async def test_safety_assessment_exits_cleanly_on_no_or_nothing(test_app_context
     assert b3["emergency_flag"] is False
     assert b3["care_disposition"] == "URGENT_CLINICAL_ASSESSMENT"
     assert len(b3["doctors"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_bare_headache_asks_followup_and_severe_headache_screens_safety(test_app_context):
+    """Turn 1 bare 'suffering from headache' must ask intake follow-up; 'severe headache' must screen safety."""
+    client: AsyncClient = test_app_context["client"]
+
+    r1 = await client.post("/api/chat", json={"session_id": "sess-bare-1", "message": "suffering from headache"})
+    assert r1.status_code == 200
+    b1 = r1.json()
+    assert b1["doctors"] == []
+    assert b1["care_disposition"] == "NEEDS_MORE_INFORMATION"
+
+    r2 = await client.post("/api/chat", json={"session_id": "sess-severe-1", "message": "suffering from severe headache"})
+    assert r2.status_code == 200
+    b2 = r2.json()
+    assert b2["doctors"] == []
+    assert b2["workflow_stage"] == "SAFETY_ASSESSMENT"

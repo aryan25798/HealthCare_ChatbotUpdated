@@ -226,7 +226,14 @@ def _needs_urgent_safety_screening(
     has_headache_or_neuro = any(
         k in combined for k in ("headache", "hedache", "migraine", "dizzy", "vision")
     )
-    if has_headache_or_neuro and (_SEVERE_RATING_RE.search(sev) or _SEVERE_RATING_RE.search(user_input)):
+    if has_headache_or_neuro and (
+        _SEVERE_RATING_RE.search(sev)
+        or _SEVERE_RATING_RE.search(user_input)
+        or (
+            re.search(r"\bsevere\b", user_input, re.I)
+            and not re.search(r"\bnot\s+severe\b", user_input, re.I)
+        )
+    ):
         return True
     return False
 
@@ -1177,7 +1184,25 @@ async def agent1_orchestrator_node(
         and (not assessment.follow_up_questions or redundant_sev_question)
     )
 
-    need_more_info = (
+    has_any_duration = bool(
+        merged_profile.get("reported_duration") or merged_profile.get("symptom_onset")
+    )
+    has_any_severity = bool(merged_profile.get("reported_severity"))
+    is_bare_vague_symptom = (
+        not explicit_supported_direct
+        and not only_unsupported_specialty
+        and not refuses_followup
+        and not cleared_safety_proceed
+        and intake_turns == 0
+        and not has_any_duration
+        and not has_any_severity
+        and not supported_targets
+        and len(merged_profile.get("active_symptoms") or []) <= 1
+        and assessment.intent_category not in {"hospital_info", "out_of_scope", "direct_doctor_request"}
+        and pref_update in {None, "none"}
+    )
+
+    need_more_info = is_bare_vague_symptom or (
         not explicit_supported_direct
         and not only_unsupported_specialty
         and not already_sufficient_routine
