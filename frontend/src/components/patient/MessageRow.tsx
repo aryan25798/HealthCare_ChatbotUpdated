@@ -145,13 +145,43 @@ export function MessageRow({
         </div>
 
         {showThinking ? (
-          <div className="inline-flex items-center gap-2.5 py-1 text-xs text-charcoal-muted dark:text-[#A7BAB5]">
-            <span className="flex items-center gap-1" aria-hidden="true">
-              <span className="w-1.5 h-1.5 rounded-full bg-forest dark:bg-forest-bright animate-typingDot1" />
-              <span className="w-1.5 h-1.5 rounded-full bg-forest dark:bg-forest-bright animate-typingDot2" />
-              <span className="w-1.5 h-1.5 rounded-full bg-forest dark:bg-forest-bright animate-typingDot3" />
-            </span>
-            <span>{stageLabel || 'Preparing your care guidance'}...</span>
+          <div
+            role="status"
+            aria-live="polite"
+            className="space-y-3 py-0.5"
+          >
+            <div className="inline-flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-forest-soft/80 dark:bg-[#162C25]/90 border border-forest/15 dark:border-forest-bright/20 text-xs font-medium text-forest dark:text-[#A3D5C3]">
+              <span className="relative flex items-center justify-center w-4 h-4 flex-shrink-0" aria-hidden="true">
+                <svg className="w-4 h-4 animate-spin" style={{ animationDuration: '1.35s' }} viewBox="0 0 24 24" fill="none">
+                  <circle
+                    cx="12"
+                    cy="12"
+                    r="9.5"
+                    stroke="currentColor"
+                    strokeOpacity="0.2"
+                    strokeWidth="2.25"
+                  />
+                  <path
+                    d="M12 2.5A9.5 9.5 0 0 1 21.5 12"
+                    stroke="currentColor"
+                    strokeWidth="2.25"
+                    strokeLinecap="round"
+                  />
+                </svg>
+                <span className="absolute w-1.5 h-1.5 rounded-full bg-forest dark:bg-forest-bright animate-pulse" />
+              </span>
+              <span className="tracking-[-0.005em]">
+                {stageLabel || 'Preparing your care guidance'}
+              </span>
+            </div>
+
+            <div className="space-y-2 max-w-md" aria-hidden="true">
+              <div className="h-2.5 w-4/5 rounded-full bg-stoneWarm/90 dark:bg-pine-elevated/85 animate-pulse" />
+              <div
+                className="h-2.5 w-3/5 rounded-full bg-stoneWarm/70 dark:bg-pine-elevated/60 animate-pulse"
+                style={{ animationDelay: '180ms' }}
+              />
+            </div>
           </div>
         ) : message.error ? (
           <div className="space-y-2">
@@ -173,7 +203,7 @@ export function MessageRow({
             {isLatestAssistant && isStreaming && message.streaming && (
               <span
                 aria-hidden="true"
-                className="inline-block w-1.5 h-4 align-middle bg-forest/70 dark:bg-forest-bright/80 rounded-sm animate-pulse ml-0.5"
+                className="inline-block w-[2px] h-[1.05em] align-middle bg-forest dark:bg-forest-bright rounded-full animate-pulse ml-0.5"
               />
             )}
           </div>
