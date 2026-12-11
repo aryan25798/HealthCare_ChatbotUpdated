@@ -245,15 +245,16 @@ export function usePatientSession() {
               setGuidanceSteps([])
               return
             }
-            setActiveDoctors(meta.doctors || [])
-            if (meta.guidance_steps?.length) {
-              setGuidanceSteps(meta.guidance_steps)
+            if (meta.response_type === 'doctor_results') {
+              setActiveDoctors(meta.doctors || [])
+              setGuidanceSteps(meta.guidance_steps || [])
             } else if (
-              meta.emergency_flag ||
               meta.fallback_triggered ||
-              meta.response_type === 'clarification' ||
-              meta.response_type === 'domain_restriction'
+              meta.response_type === 'domain_restriction' ||
+              meta.response_type === 'safety_check' ||
+              meta.workflow_stage === 'WAITING_FOR_PATIENT_PREFERENCE'
             ) {
+              setActiveDoctors([])
               setGuidanceSteps([])
             }
             if (meta.speciality_or_issue) {

@@ -140,9 +140,9 @@ _HEALTHCARE_ALLOW_RE = re.compile(
     r"fracture|sprain|arthritis|ortho|swollen|rash|itch|skin|allergy|allergic|fatigue|tired|weakness|swelling|"
     r"ear|eye|vision|weight|urinary|thyroid|diabetes|staff|reception|"
     r"doctor|physician|specialist|cardiolog|neurolog|orthoped|gastroenterolog|dermatolog|ophthalmolog|"
-    r"ent|pulmonolog|urolog|gynecolog|endocrinolog|general\s+physician|"
+    r"ent|pulmonolog|urolog|gynecolog|endocrinolog|general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b|"
     r"appointment|book|schedule|reschedule|cancel|available|availability|slot|slots|clinic|hospital|"
-    r"triage|consult|consultation|visiting\s+hours|care\s+desk|medical|health|sick|ill|unwell|"
+    r"location|located|address|triage|consult|consultation|visiting\s+hours|care\s+desk|medical|health|sick|ill|unwell|"
     r"feeling\s+bad|feeling\s+sick|infection|injury|bleeding|cramp|chills|burning|urine|earache|"
     r"blurred\s+vision|medicine|medication|prescri|diagnos|dog\s+bite|cat\s+bite|pet\s+scan|cat\s+scan"
     r")\b",
@@ -170,9 +170,12 @@ _CLINICAL_FOLLOWUP_HINT_RE = re.compile(
 _ACTIVE_CLINICAL_STAGES = {
     "COMPLAINT_UNDERSTANDING",
     "FOLLOW_UP_REQUIRED",
+    "SAFETY_ASSESSMENT",
+    "WAITING_FOR_PATIENT_PREFERENCE",
     "CLINICAL_INFORMATION_COLLECTION",
     "CARE_COORDINATION",
     "DOCTOR_DISCOVERY",
+    "DISPLAYING_DOCTOR_OPTIONS",
     "APPOINTMENT_SELECTION",
     "PATIENT_DETAILS_COLLECTION",
     "BOOKING_REVIEW",

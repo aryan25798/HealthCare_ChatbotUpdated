@@ -78,6 +78,41 @@ class ScriptedChatModel:
         model_tag = self.provider_tag
         self.calls.append({"kind": "text", "input": last_text})
 
+        if "Conduct a focused, calm clinical safety check" in sys_text or "sudden explosive onset, fever with neck stiffness" in sys_text:
+            prefix = (
+                "I understand your preference to consult a General Physician, and I can help coordinate that once we ensure it is safe. "
+                if "preference to consult a general physician" in sys_text.lower()
+                else ""
+            )
+            return (
+                prefix
+                + "Because you reported severe symptoms, urgent clinical evaluation may be warranted before routine scheduling. "
+                "Could you let me know right now if you are experiencing any emergency warning signs such as sudden explosive onset, "
+                "fever with neck stiffness, blurred vision, confusion, fainting, weakness, or a recent head injury? "
+                "If any of these apply, please seek immediate emergency care."
+            )
+        if "declined the previously suggested specialist department" in sys_text:
+            return (
+                "I completely understand — I will not repeat the Neurology recommendation. "
+                "Would you prefer to connect with our General Physician team for an initial consultation, explore a different department, or speak with our Care Desk?"
+            )
+        if "Question / Request to address directly:" in sys_text:
+            if "general physician" in last_text.lower() or "gp" in last_text.lower():
+                return (
+                    "There is no problem with our General Physician team. A General Physician can evaluate many general health concerns and coordinate "
+                    "a specialist referral whenever needed. Because you reported a severe headache, we simply also ensure there are no emergency warning signs "
+                    "requiring urgent assessment before routine scheduling. Let me know if you'd like to proceed with General Physicians."
+                )
+            if "located" in last_text.lower() or "location" in last_text.lower() or "where" in last_text.lower():
+                return (
+                    "Aegis Multi-Specialty Hospital is located at Sector 44 Healthcare Corridor, Gurugram, Haryana 122003 "
+                    "(Visiting hours: 10:00 AM to 8:00 PM daily). Please let me know if you have any other hospital questions."
+                )
+            if "confirm previously" in sys_text.lower() or "confirm existing" in sys_text.lower():
+                return (
+                    "You already have the matching doctors displayed above — please select any preferred physician or let me know if you'd like a different department."
+                )
+            return "I am glad to clarify: Aegis Multi-Specialty Hospital provides both General Physicians and Specialist teams; let me know how you prefer to proceed."
         if "Stage 1–2 patient intake" in sys_text:
             m = re.search(r"Recommended targeted question to ask:\s*(.+)", sys_text)
             q = (
@@ -208,8 +243,12 @@ class ScriptedChatModel:
         latest = full_payload
         history_block = ""
         profile_block = ""
+        curr_stage = "INITIAL"
         reroute_mode = "REROUTE NOTE:" in full_payload
 
+        m_stage = re.search(r"Current Workflow State:\s*([^\n]+)", full_payload)
+        if m_stage:
+            curr_stage = m_stage.group(1).strip()
         m_latest = re.search(
             r"Latest Patient Message:\s*(.*?)(?:\nREROUTE NOTE:|$)",
             full_payload,
@@ -265,6 +304,7 @@ class ScriptedChatModel:
             return ClinicalAssessment(
                 domain_in_scope=False,
                 domain_category="GENERAL_KNOWLEDGE",
+                conversational_intent="UNRELATED_QUERY",
                 intent_category="out_of_scope",
                 classification_confidence=0.95,
                 additional_information_required=False,
@@ -274,6 +314,7 @@ class ScriptedChatModel:
         # 2. Reroute after general miss
         if reroute_mode:
             return ClinicalAssessment(
+                conversational_intent="REQUEST_SPECIALIST",
                 intent_category="specialist",
                 primary_complaint=latest,
                 possible_specialties=["Neurology"],
@@ -284,19 +325,140 @@ class ScriptedChatModel:
                 next_workflow_action="route_specialist",
             )
 
-        # 3. Hospital info / greetings / booking instructions
+        # 2.5 Direct clarification / GP-team questions / hospital location & visiting hours
         if any(
             k in low_latest
-            for k in ("visiting hours", "hello", "hi there", "parking", "billing", "how do i book")
+            for k in (
+                "problem with general physician",
+                "wrong with the general physician",
+                "wrong with gp",
+                "why are you not showing general",
+                "problem with gp",
+            )
         ):
             return ClinicalAssessment(
                 domain_in_scope=True,
                 domain_category="HOSPITAL_OPERATIONS",
+                conversational_intent="REQUEST_DOCTOR_EXPLANATION",
+                intent_category="hospital_info",
+                direct_question_to_answer=latest,
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.96,
+                next_workflow_action="answer_question",
+            )
+
+        if any(
+            k in low_latest
+            for k in ("visiting hours", "where is your hospital", "hospital located", "location", "parking", "billing", "how do i book")
+        ):
+            return ClinicalAssessment(
+                domain_in_scope=True,
+                domain_category="HOSPITAL_OPERATIONS",
+                conversational_intent="GENERAL_HOSPITAL_QUESTION",
+                intent_category="hospital_info",
+                direct_question_to_answer=latest,
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.96,
+                next_workflow_action="answer_question",
+            )
+
+        # 3. Greetings
+        if any(k in low_latest for k in ("hello", "hi there")):
+            return ClinicalAssessment(
+                domain_in_scope=True,
+                domain_category="HOSPITAL_OPERATIONS",
+                conversational_intent="GREETING",
                 intent_category="hospital_info",
                 primary_care_appropriate=False,
                 additional_information_required=False,
                 classification_confidence=0.95,
                 next_workflow_action="hospital_info",
+            )
+
+        # 3.2 Safety screening clearance ("no warning signs", "no vision changes", "no fever")
+        if curr_stage == "SAFETY_ASSESSMENT" and any(
+            k in low_latest
+            for k in ("no warning", "no vision", "none", "no fever", "no fainting", "not experiencing any")
+        ):
+            prefers_gp = any(k in combined_low for k in ("general physician", "general medicine", "normal doctor", "family doctor", " gp"))
+            return ClinicalAssessment(
+                conversational_intent="ANSWER_TO_FOLLOW_UP",
+                intent_category="primary_care" if prefers_gp else "specialist",
+                primary_complaint=profile_block or "Headache",
+                possible_specialties=[] if prefers_gp else ["Neurology"],
+                primary_care_appropriate=prefers_gp,
+                primary_care_issue="Headache" if prefers_gp else None,
+                patient_pathway_preference="general_physician" if prefers_gp else "none",
+                safety_warning_signs_cleared=True,
+                additional_information_required=False,
+                classification_confidence=0.90,
+                next_workflow_action="route_primary_care" if prefers_gp else "route_specialist",
+            )
+
+        # 3.4 Rejecting specialist without requesting GP yet
+        if re.search(
+            r"\b(?:don'?t|do\s+not)\s+want\s+(?:a\s+)?(?:neurologist|cardiologist|orthopedist|gastroenterologist|specialist)\b",
+            low_latest,
+        ) and not re.search(r"\b(general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b)\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="CARE_PATHWAY_PREFERENCE",
+                patient_pathway_preference="reject_specialist",
+                intent_category="hospital_info",
+                primary_complaint=profile_block or latest,
+                additional_information_required=False,
+                classification_confidence=0.92,
+                next_workflow_action="acknowledge_preference",
+            )
+
+        # 3.6 Explicit preference for General Physician / Family Doctor / General Medicine / GP
+        if re.search(
+            r"\b(general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b)\b",
+            low_latest,
+        ):
+            issue = "Headache" if "headache" in combined_low else ("Fever" if "fever" in combined_low else "General Consultation")
+            return ClinicalAssessment(
+                conversational_intent="REQUEST_GENERAL_PHYSICIAN",
+                intent_category="primary_care",
+                patient_pathway_preference="general_physician",
+                primary_complaint=profile_block or latest,
+                primary_care_appropriate=True,
+                primary_care_issue=issue,
+                possible_specialties=[],
+                additional_information_required=False,
+                classification_confidence=0.93,
+                recommendation_rationale="connecting you with our General Physician team as requested.",
+                next_workflow_action="route_primary_care",
+            )
+
+        # 3.8 Newly emerging blurred vision after previous assessment -> urgent safety reassessment (Scenario H)
+        if re.search(r"\b(now\s+accompanied\s+by\s+blurred\s+vision|started\s+having\s+blurred\s+vision)\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="SYMPTOM_INFORMATION",
+                intent_category="specialist",
+                primary_complaint="Headache with blurred vision",
+                associated_symptoms=["blurred vision"],
+                possible_specialties=["Neurology"],
+                requires_urgent_safety_screening=True,
+                urgency_level="urgent",
+                additional_information_required=False,
+                classification_confidence=0.88,
+                next_workflow_action="safety_screen",
+            )
+
+        # 3.9 Topic pivot phrased generally ("Actually, I also have a different health concern")
+        if re.search(r"\bdifferent\s+health\s+concern\b|\bother\s+health\s+concern\b", low_latest):
+            return ClinicalAssessment(
+                conversational_intent="NEW_HEALTH_CONCERN",
+                intent_category="insufficient_information",
+                primary_complaint="",
+                complaint_changed=True,
+                primary_care_appropriate=False,
+                additional_information_required=True,
+                follow_up_questions=["Of course — could you describe the new health concern and when it began?"],
+                classification_confidence=0.65,
+                next_workflow_action="ask_followup",
             )
 
         # 4. Specific named physician lookup (e.g. "I want to book with Dr. Vikram Sethi")
@@ -537,6 +699,24 @@ class ScriptedChatModel:
             elif "mystery earache" in active_low:
                 issue = "mystery earache"
 
+            # Numeric rating e.g. "10" or "10/10" on ongoing chronic headache
+            num_sev = re.fullmatch(r"\s*([1-9]|10)(?:\s*/\s*10)?\s*", low_latest)
+            if num_sev and had_headache_in_profile:
+                score = int(num_sev.group(1))
+                return ClinicalAssessment(
+                    conversational_intent="ANSWER_TO_FOLLOW_UP",
+                    intent_category="specialist",
+                    primary_complaint="Chronic headache",
+                    reported_severity=f"{score}/10",
+                    possible_specialties=["Neurology"],
+                    primary_care_appropriate=False,
+                    requires_urgent_safety_screening=(score >= 9),
+                    urgency_level="urgent" if score >= 9 else "prompt",
+                    additional_information_required=False,
+                    classification_confidence=0.87,
+                    next_workflow_action="safety_screen" if score >= 9 else "route_specialist",
+                )
+
             # Wait for 1-2 follow-ups before routing headaches without vision/severity details
             is_chronic_recurring = (
                 "recurring" in active_low
@@ -544,6 +724,21 @@ class ScriptedChatModel:
                 or "3 months" in active_low
             )
             if is_chronic_recurring and not (direct_req or refuses or assoc_list):
+                if "visual" not in active_low and not severity_m and ("3 months" in active_low or "three months" in active_low) and had_headache_in_profile:
+                    return ClinicalAssessment(
+                        conversational_intent="ANSWER_TO_FOLLOW_UP",
+                        intent_category="insufficient_information",
+                        primary_complaint="Recurring headaches",
+                        reported_duration=duration_m.group(1) if duration_m else "3 months",
+                        possible_specialties=["Neurology"],
+                        primary_care_appropriate=False,
+                        additional_information_required=True,
+                        follow_up_questions=[
+                            "Can you describe the severity on a scale of 1 to 10?"
+                        ],
+                        classification_confidence=0.72,
+                        next_workflow_action="ask_followup",
+                    )
                 return ClinicalAssessment(
                     intent_category="insufficient_information",
                     primary_complaint="Recurring headaches",

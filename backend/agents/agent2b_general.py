@@ -102,11 +102,30 @@ async def agent2b_general_node(
         }
 
     doctors = mcp_result.get("doctors") or []
-    if not mcp_result.get("matched") or len(doctors) == 0:
+    matched_issue = mcp_result.get("issue_name") or issue_query
+
+    # When patient explicitly requested General Physician and issue wasn't an exact Excel row,
+    # retrieve verified General Physicians from the Excel roster instead of bouncing back to specialists.
+    if (
+        (not mcp_result.get("matched") or len(doctors) == 0)
+        and state.get("patient_preference") == "general_physician"
+    ):
+        try:
+            all_gp = await mcp_client.list_all_general_physicians(page=1, page_size=25)
+            doctors = all_gp.get("items") or []
+            if doctors:
+                matched_issue = "General Medicine"
+        except MCPServiceError:
+            doctors = []
+
+    if len(doctors) == 0:
         return {
             "hop_count": hop_count + 1,
             "reroute_reason": f"No general physician match in Excel for '{issue_query}'",
             "mcp_server_used": "mcp_general_excel",
+            "doctor_discovery_executed": False,
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
             "retrieved_doctors": [],
             "next_route": "agent1_orchestrator",
             "agent_route": "agent2b_general->reroute_agent1",
@@ -114,12 +133,16 @@ async def agent2b_general_node(
         }
 
     return {
-        "speciality_or_issue": mcp_result.get("issue_name") or issue_query,
+        "speciality_or_issue": matched_issue,
         "care_type": "General",
         "care_pathway": "primary_care",
         "workflow_stage": "DOCTOR_DISCOVERY",
         "response_type": "doctor_results",
         "mcp_server_used": "mcp_general_excel",
+        "doctor_discovery_executed": True,
+        "show_doctors_in_response": True,
+        "show_guidance_in_response": True,
+        "last_doctor_pathway": "primary_care",
         "retrieved_doctors": doctors,
         "rejected_doctors": [],
         "guidance_steps": [

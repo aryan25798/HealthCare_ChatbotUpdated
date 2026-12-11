@@ -355,14 +355,194 @@ async def agent3_coordinator_node(
             "messages": [AIMessage(content=text)],
         }
 
+    # Case 1C: Clinical Safety Screening Gate (e.g. 10/10 severity or newly emerging neuro warning signs)
+    if care_pathway == "safety_screening" or workflow_stage == "SAFETY_ASSESSMENT":
+        pref = state.get("patient_preference")
+        pref_ack = (
+            "I hear your preference to consult a General Physician, and I can help coordinate that once we ensure it is safe. "
+            if pref == "general_physician"
+            else ""
+        )
+        known_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_profile.items() if v]
+        known_summary = ", ".join(known_parts) if known_parts else chief_complaint
+        safety_prompt = [
+            SystemMessage(
+                content=(
+                    f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}.\n"
+                    f"Reported context: {known_summary}. {pref_ack}\n"
+                    "Because severe (9–10/10) symptoms or new neurological changes can sometimes indicate an urgent condition, "
+                    "conduct a focused, calm clinical safety check BEFORE scheduling any routine appointment.\n"
+                    "1. Briefly acknowledge their reported severity/concern (and their GP preference if noted).\n"
+                    "2. Ask clearly whether they are currently experiencing ANY emergency warning signs right now: "
+                    "sudden explosive onset, fever with neck stiffness, blurred or lost vision, confusion, fainting, limb weakness/numbness, or recent head injury.\n"
+                    "3. Remind them clearly: if any of these warning signs are present, seek immediate emergency care rather than waiting for a routine appointment.\n"
+                    "Never diagnose, prescribe, or list routine doctors in this message."
+                )
+            ),
+            HumanMessage(content=redact_pii(user_input)),
+        ]
+        streamed = False
+        try:
+            raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                llm_provider,
+                safety_prompt,
+                token_callback=token_callback,
+                cancel_event=cancel_event,
+                state=state,
+            )
+            reply = sanitize_patient_output(raw_reply)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            reply = sanitize_patient_output(
+                f"{pref_ack}Because you reported severe symptoms ({chief_complaint}), urgent clinical assessment may be warranted "
+                "before proceeding with routine appointment scheduling.\n\n"
+                "Could you please let me know if you are experiencing any warning signs right now — such as sudden explosive onset, "
+                "fever with neck stiffness, blurred vision, confusion, fainting, limb weakness or numbness, or a recent head injury?\n\n"
+                f"If any of these are present, please seek immediate emergency evaluation or call **{settings.hospital_emergency_phone}**. "
+                "If none apply, let me know so we can proceed safely."
+            )
+            telemetry = {}
+        return {
+            "mcp_server_used": "none",
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
+            "retrieved_doctors": [],
+            "guidance_steps": [],
+            "selected_doctor": None,
+            "workflow_stage": "SAFETY_ASSESSMENT",
+            "response_type": "safety_check",
+            "stream_emitted": streamed,
+            "final_response": reply,
+            "agent_route": state.get("agent_route") or "agent3_safety_screening",
+            "messages": [AIMessage(content=reply)],
+            **telemetry,
+        }
+
+    # Case 1D: Specialist rejected without naming replacement -> clarify pathway preference
+    if care_pathway == "preference_clarification" or workflow_stage == "WAITING_FOR_PATIENT_PREFERENCE":
+        prompt = [
+            SystemMessage(
+                content=(
+                    f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}.\n"
+                    "The patient declined the previously suggested specialist department. Acknowledge their preference respectfully without arguing or repeating the previous doctor list.\n"
+                    f"Offer clear next options: connecting with our **General Physician** team for an initial primary-care evaluation, exploring another department, or speaking with our Care Desk ({settings.hospital_desk_phone}).\n"
+                    "Ask which option they would prefer. Keep it concise (2–3 sentences)."
+                )
+            ),
+            HumanMessage(content=redact_pii(user_input)),
+        ]
+        streamed = False
+        try:
+            raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                llm_provider,
+                prompt,
+                token_callback=token_callback,
+                cancel_event=cancel_event,
+                state=state,
+            )
+            reply = sanitize_patient_output(raw_reply)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            reply = sanitize_patient_output(
+                "I completely understand — we won't proceed with Neurology right now. "
+                "Would you prefer to look at our **General Physician** team for an initial consultation, "
+                f"explore another department, or speak with our Care Desk at **{settings.hospital_desk_phone}**?"
+            )
+            telemetry = {}
+        return {
+            "mcp_server_used": "none",
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
+            "retrieved_doctors": [],
+            "guidance_steps": [],
+            "selected_doctor": None,
+            "workflow_stage": "WAITING_FOR_PATIENT_PREFERENCE",
+            "response_type": "clarification",
+            "stream_emitted": streamed,
+            "final_response": reply,
+            "agent_route": state.get("agent_route") or "agent3_preference_clarification",
+            "messages": [AIMessage(content=reply)],
+            **telemetry,
+        }
+
+    # Case 1E: Direct answer to clarification / team / hospital questions (do NOT replay doctor cards!)
+    if care_pathway == "direct_answer":
+        topic = state.get("direct_question_topic") or user_input
+        resp_kind = state.get("response_type") or "conversational"
+        ctx_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_profile.items() if v]
+        ctx_line = ", ".join(ctx_parts) if ctx_parts else (chief_complaint or "none")
+        prompt = [
+            SystemMessage(
+                content=(
+                    f"You are the Hospital Care Coordinator at {settings.hospital_name}.\n"
+                    f"Verified Hospital Facts:\n"
+                    f"- Location / Address: {settings.hospital_location}\n"
+                    f"- Visiting Hours: {settings.hospital_visiting_hours}\n"
+                    f"- Care Desk Phone: {settings.hospital_desk_phone}\n"
+                    f"- 24/7 Emergency Phone: {settings.hospital_emergency_phone}\n"
+                    f"- Active Specialist Departments: Cardiology, Neurology, Orthopedics, Gastroenterology (plus General Medicine / General Physicians).\n"
+                    f"Patient Clinical Context: {ctx_line}\n"
+                    f"Question / Request to address directly: {redact_pii(str(topic))}\n\n"
+                    "RULES:\n"
+                    "- Answer the patient's exact question directly, warmly, and concisely.\n"
+                    "- If they ask about our General Physician team (e.g. 'what is wrong with GP team?'), reassure them clearly that there is no problem with our General Physician team — a General Physician can evaluate general concerns and guide referrals when needed, though urgent or persistent/severe symptoms may warrant safety checks or specialist input.\n"
+                    "- If they ask about hospital location or hours, provide the verified location/hours above.\n"
+                    "- NEVER repeat doctor lists or pre-consultation preparation steps here, never invent facts, and never diagnose or prescribe."
+                )
+            ),
+            HumanMessage(content=redact_pii(user_input)),
+        ]
+        streamed = False
+        try:
+            raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                llm_provider,
+                prompt,
+                token_callback=token_callback,
+                cancel_event=cancel_event,
+                state=state,
+            )
+            reply = sanitize_patient_output(raw_reply)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if "gp" in user_input.lower() or "general physician" in user_input.lower():
+                reply = sanitize_patient_output(
+                    "There is no problem with our General Physician team. A General Physician is a reasonable starting point "
+                    "for many health concerns and can help coordinate specialist care when appropriate. However, severe or persistent "
+                    "symptoms warrant careful safety screening first. Would you like me to check General Physician options once we confirm there are no warning signs?"
+                )
+            else:
+                reply = sanitize_patient_output(
+                    f"**{settings.hospital_name}** is located at **{settings.hospital_location}** "
+                    f"(Visiting hours: {settings.hospital_visiting_hours}). For direct assistance, call our Care Desk at **{settings.hospital_desk_phone}**."
+                )
+            telemetry = {}
+        return {
+            "mcp_server_used": "none",
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
+            "workflow_stage": state.get("workflow_stage") or "CARE_COORDINATION",
+            "response_type": resp_kind,
+            "stream_emitted": streamed,
+            "final_response": reply,
+            "agent_route": state.get("agent_route") or "agent3_direct_answer",
+            "messages": [AIMessage(content=reply)],
+            **telemetry,
+        }
+
     # Case 2: Hospital-scoped greetings & operational questions (No MCP servers called)
-    if intent == "Non-medical" and workflow_stage != "FOLLOW_UP_REQUIRED" and not retrieved_doctors:
+    if care_pathway in {"greeting", "hospital_info"} or (
+        intent == "Non-medical" and workflow_stage != "FOLLOW_UP_REQUIRED" and not retrieved_doctors
+    ):
         prompt = [
             SystemMessage(
                 content=(
                     f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
+                    f"Location: {settings.hospital_location}. Visiting hours: {settings.hospital_visiting_hours}.\n"
                     f"Hospital Care Desk: {settings.hospital_desk_phone}. 24/7 Emergency: {settings.hospital_emergency_phone}.\n"
-                    "Answer ONLY hospital-related operational inquiries (e.g., visiting hours 10:00 AM–8:00 PM daily, "
+                    "Answer ONLY hospital-related operational inquiries (location, visiting hours, "
                     "how appointment booking works, active departments: General Medicine, Cardiology, Neurology, "
                     "Orthopedics, Gastroenterology) or respond warmly to polite greetings.\n"
                     "STRICT DOMAIN POLICY: Never answer politics, general trivia, weather, finance/crypto, coding/Python, "
@@ -393,7 +573,9 @@ async def agent3_coordinator_node(
             telemetry = {}
         return {
             "mcp_server_used": "none",
-            "workflow_stage": "COMPLAINT_UNDERSTANDING",
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
+            "workflow_stage": "GREETING" if care_pathway == "greeting" else "COMPLAINT_UNDERSTANDING",
             "response_type": "conversational",
             "stream_emitted": streamed,
             "final_response": reply,
@@ -570,6 +752,8 @@ async def agent3_coordinator_node(
                 "rejected_doctors": rejected_doctors,
                 "selected_doctor": selected_doctor,
                 "doctor_switch_requested": False,
+                "show_doctors_in_response": True,
+                "show_guidance_in_response": False,
                 "workflow_stage": "DOCTOR_DISCOVERY",
                 "response_type": "doctor_results",
                 "stream_emitted": False,
@@ -645,6 +829,8 @@ async def agent3_coordinator_node(
                 "selected_doctor": selected_doctor,
                 "patient_intake": intake,
                 "booking_confirmed": False,
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
                 "workflow_stage": "PATIENT_DETAILS_COLLECTION",
                 "response_type": "appointment_options",
                 "stream_emitted": False,
@@ -694,6 +880,8 @@ async def agent3_coordinator_node(
                 "patient_intake": intake,
                 "booking_confirmed": True,
                 "appointment_id": appointment.appointment_id,
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
                 "workflow_stage": "BOOKING_CONFIRMATION",
                 "response_type": "booking_confirmation",
                 "stream_emitted": False,
@@ -821,6 +1009,8 @@ async def agent3_coordinator_node(
         "patient_intake": intake,
         "booking_confirmed": False,
         "appointment_id": None,
+        "show_doctors_in_response": True,
+        "show_guidance_in_response": bool(guidance_steps),
         "workflow_stage": "DOCTOR_DISCOVERY",
         "response_type": "doctor_results",
         "stream_emitted": streamed,

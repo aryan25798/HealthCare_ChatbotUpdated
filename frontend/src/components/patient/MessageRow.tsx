@@ -81,8 +81,14 @@ export function MessageRow({
   const showThinking =
     isLatestAssistant && isStreaming && !message.content && !message.error
 
+  const showStructuredClinicalCards =
+    meta?.response_type === 'doctor_results' ||
+    meta?.response_type === 'appointment_options'
+
   const departmentBadge =
-    meta && !meta.emergency_flag && meta.speciality_or_issue
+    meta && !meta.emergency_flag && meta.speciality_or_issue && (
+      showStructuredClinicalCards || meta.response_type === 'booking_confirmation'
+    )
       ? meta.speciality_or_issue
       : null
 
@@ -187,8 +193,8 @@ export function MessageRow({
           <AppointmentReceiptCard appointment={message.confirmedAppointment} />
         )}
 
-        {/* Pre-Consultation Steps & Physician Directory */}
-        {isLatestAssistant && meta && !meta.emergency_flag && !meta.fallback_triggered && (
+        {/* Pre-Consultation Steps & Physician Directory — rendered ONLY for discovery responses */}
+        {meta && !meta.emergency_flag && !meta.fallback_triggered && meta.response_type === 'doctor_results' && (
           <div className="space-y-3 pt-1">
             {meta.guidance_steps && meta.guidance_steps.length > 0 && (
               <GuidanceCard

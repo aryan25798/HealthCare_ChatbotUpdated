@@ -71,6 +71,8 @@ class Settings:
     hospital_name: str
     hospital_emergency_phone: str
     hospital_desk_phone: str
+    hospital_location: str
+    hospital_visiting_hours: str
     hospital_timezone: str
     max_booking_window_days: int
 
@@ -141,6 +143,13 @@ def get_settings() -> Settings:
         ).strip(),
         hospital_desk_phone=os.getenv(
             "HOSPITAL_DESK_PHONE", "+91-11-4000-0100"
+        ).strip(),
+        hospital_location=os.getenv(
+            "HOSPITAL_LOCATION",
+            "Aegis Multi-Specialty Hospital, Sector 44 Healthcare Corridor, Gurugram, Haryana 122003",
+        ).strip(),
+        hospital_visiting_hours=os.getenv(
+            "HOSPITAL_VISITING_HOURS", "10:00 AM to 8:00 PM daily"
         ).strip(),
         hospital_timezone=os.getenv("HOSPITAL_TIMEZONE", "Asia/Kolkata").strip()
         or "Asia/Kolkata",

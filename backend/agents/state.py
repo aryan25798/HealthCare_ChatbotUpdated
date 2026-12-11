@@ -8,28 +8,67 @@ from langchain_core.messages import BaseMessage
 from langgraph.graph.message import add_messages
 from pydantic import BaseModel, Field
 
+ConversationalIntent = Literal[
+    "GREETING",
+    "NEW_HEALTH_CONCERN",
+    "SYMPTOM_INFORMATION",
+    "ANSWER_TO_FOLLOW_UP",
+    "ASK_CLARIFICATION",
+    "CARE_PATHWAY_PREFERENCE",
+    "DOCTOR_PREFERENCE",
+    "REQUEST_GENERAL_PHYSICIAN",
+    "REQUEST_SPECIALIST",
+    "REQUEST_ALL_DOCTORS",
+    "REQUEST_DIFFERENT_DOCTOR",
+    "REQUEST_DOCTOR_EXPLANATION",
+    "REQUEST_APPOINTMENT",
+    "CONFIRM_APPOINTMENT",
+    "MODIFY_PATIENT_DETAILS",
+    "RESCHEDULE_APPOINTMENT",
+    "CANCEL_APPOINTMENT",
+    "GENERAL_HOSPITAL_QUESTION",
+    "REQUEST_HUMAN_ASSISTANCE",
+    "EMERGENCY_INDICATOR",
+    "UNRELATED_QUERY",
+]
+
 WorkflowStage = Literal[
     "INITIAL",
+    "GREETING",
     "DOMAIN_VALIDATION",
     "DOMAIN_RESTRICTED",
+    "COLLECTING_SYMPTOMS",
+    "SAFETY_ASSESSMENT",
     "EMERGENCY_SCREENING",
+    "EMERGENCY_ESCALATION",
     "EMERGENCY_ESCALATED",
     "COMPLAINT_UNDERSTANDING",
+    "COLLECTING_FOLLOWUP_INFORMATION",
     "FOLLOW_UP_REQUIRED",
+    "CLASSIFYING_CARE_PATHWAY",
     "CLINICAL_INFORMATION_COLLECTION",
+    "WAITING_FOR_PATIENT_PREFERENCE",
     "CARE_COORDINATION",
     "DOCTOR_DISCOVERY",
+    "DISPLAYING_DOCTOR_OPTIONS",
+    "WAITING_FOR_DOCTOR_SELECTION",
     "APPOINTMENT_SELECTION",
+    "COLLECTING_PATIENT_DETAILS",
     "PATIENT_DETAILS_COLLECTION",
+    "APPOINTMENT_SCHEDULING",
     "BOOKING_REVIEW",
     "BOOKING_CONFIRMATION",
+    "APPOINTMENT_CONFIRMED",
     "COMPLETED",
+    "HUMAN_ESCALATION",
     "HANDOFF_REQUIRED",
 ]
 
 ResponseType = Literal[
     "conversational",
     "clarification",
+    "explanation",
+    "safety_check",
     "domain_restriction",
     "emergency",
     "doctor_results",
@@ -46,9 +85,18 @@ class HospitalAgentState(TypedDict, total=False):
     hop_count: int
 
     workflow_stage: str
+    prev_workflow_stage: str
     response_type: str
     domain_category: str | None
     domain_allowed: bool
+    conversational_intent: str
+    patient_preference: str | None
+    safety_screened: bool
+    safety_urgency: str | None
+    direct_question_topic: str | None
+    transition_reason: str | None
+    message_id: str | None
+    last_user_message: str | None
 
     chief_complaint: str | None
     clinical_context: dict[str, Any]
@@ -57,6 +105,10 @@ class HospitalAgentState(TypedDict, total=False):
     intake_turn_count: int
     direct_doctor_request: bool
     stream_emitted: bool
+    show_doctors_in_response: bool
+    show_guidance_in_response: bool
+    doctor_discovery_executed: bool
+    last_doctor_pathway: str | None
 
     care_pathway: str | None  # "primary_care" | "specialist" | "multi_specialty" | "unavailable_specialty" | "human_review" | "emergency" | "hospital_info"
     target_specialties: list[str]
@@ -242,9 +294,39 @@ class ClinicalAssessment(BaseModel):
         default=None,
         description="Specific doctor name if the patient asked for a named physician (e.g., 'Dr. Aarav Sharma').",
     )
+    conversational_intent: ConversationalIntent = Field(
+        default="SYMPTOM_INFORMATION",
+        description="Exact intent of the latest patient message in the context of the full conversation.",
+    )
+    patient_pathway_preference: Literal[
+        "none", "general_physician", "specialist", "reject_specialist"
+    ] = Field(
+        default="none",
+        description=(
+            "'general_physician' when patient asks for GP/normal/family doctor or general medicine; "
+            "'specialist' when requesting specialist care; 'reject_specialist' when declining a specialist "
+            "without naming another; 'none' otherwise."
+        ),
+    )
+    direct_question_to_answer: str | None = Field(
+        default=None,
+        description="Specific question asked by the patient when conversational_intent is ASK_CLARIFICATION, REQUEST_DOCTOR_EXPLANATION, or GENERAL_HOSPITAL_QUESTION.",
+    )
+    requires_urgent_safety_screening: bool = Field(
+        default=False,
+        description="True when severe 9-10/10 symptoms or newly emerging neurological/systemic warning signs require focused red-flag screening before routine scheduling.",
+    )
+    safety_warning_signs_cleared: bool = Field(
+        default=False,
+        description="True when the patient explicitly confirms absence of emergency red flags (no sudden thunderclap onset, fever/stiff neck, fainting, confusion, head injury, etc.).",
+    )
     next_workflow_action: Literal[
         "emergency_escalate",
         "domain_restrict",
+        "safety_screen",
+        "answer_question",
+        "acknowledge_preference",
+        "switch_doctor",
         "ask_followup",
         "route_primary_care",
         "route_specialist",

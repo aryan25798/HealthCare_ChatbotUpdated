@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import re
 import time
 import uuid
@@ -24,6 +25,32 @@ from backend.database import crud
 
 router = APIRouter(prefix="/api/chat", tags=["Patient Chat"])
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,128}$")
+_CONV_LOGGER = logging.getLogger("aegis.conversation")
+
+
+def _emit_turn_transition_log(
+    session_id: str,
+    message_id: str,
+    result: dict[str, Any],
+    response: ChatResponse,
+) -> None:
+    """Emit structured PII-free transition telemetry for debugging conversation flows."""
+    payload = {
+        "conversation_id": session_id,
+        "message_id": message_id,
+        "detected_intent": response.conversational_intent or response.intent,
+        "prev_workflow_stage": result.get("prev_workflow_stage") or "INITIAL",
+        "new_workflow_stage": response.workflow_stage,
+        "selected_care_pathway": response.care_pathway,
+        "transition_reason": response.transition_reason,
+        "agent_route": response.agent_route,
+        "mcp_server_used": response.mcp_server_used,
+        "doctor_discovery_executed": bool(result.get("doctor_discovery_executed")),
+        "doctors_returned_count": len(response.doctors),
+        "response_type": response.response_type,
+        "latency_ms": response.latency_ms,
+    }
+    _CONV_LOGGER.info("conversation_turn %s", json.dumps(payload, default=str))
 
 
 def _validate_session_id(raw_id: str | None, *, allow_generate: bool = False) -> str:
@@ -65,6 +92,19 @@ def _build_chat_response(
         d for d in retrieved if d.get("doctor_name") not in rejected_set
     ]
 
+    resp_type = result.get("response_type") or "conversational"
+    explicit_show_docs = result.get("show_doctors_in_response")
+    if explicit_show_docs is None:
+        show_docs = resp_type == "doctor_results"
+    else:
+        show_docs = bool(explicit_show_docs)
+
+    explicit_show_guidance = result.get("show_guidance_in_response")
+    if explicit_show_guidance is None:
+        show_guidance = resp_type == "doctor_results"
+    else:
+        show_guidance = bool(explicit_show_guidance)
+
     return ChatResponse(
         session_id=session_id,
         reply=result.get("final_response") or "",
@@ -74,16 +114,18 @@ def _build_chat_response(
         care_type=result.get("care_type"),
         speciality_or_issue=result.get("speciality_or_issue"),
         mcp_server_used=result.get("mcp_server_used"),
-        doctors=remaining_doctors,
+        doctors=remaining_doctors if show_docs else [],
         rejected_doctors=rejected,
-        guidance_steps=list(result.get("guidance_steps") or []),
+        guidance_steps=list(result.get("guidance_steps") or []) if show_guidance else [],
         selected_doctor=result.get("selected_doctor"),
         booking_confirmed=bool(result.get("booking_confirmed")),
         appointment_id=result.get("appointment_id"),
         fallback_triggered=bool(result.get("fallback_triggered")),
         workflow_stage=result.get("workflow_stage") or "INITIAL",
-        response_type=result.get("response_type") or "conversational",
+        response_type=resp_type,
         care_pathway=result.get("care_pathway"),
+        conversational_intent=result.get("conversational_intent"),
+        transition_reason=result.get("transition_reason"),
         possible_specialties=list(result.get("target_specialties") or []),
         unsupported_specialties=list(result.get("unsupported_specialties") or []),
         classification_confidence=result.get("classification_confidence"),
@@ -177,13 +219,20 @@ async def _run_turn(request: Request, payload: ChatRequest) -> ChatResponse:
     db_manager = request.app.state.db_manager
 
     t0 = time.perf_counter()
+    message_id = f"msg-{uuid.uuid4().hex[:12]}"
     graph_input = {
         "messages": [HumanMessage(content=payload.message)],
         "session_id": session_id,
+        "message_id": message_id,
         "user_input": payload.message,
         "hop_count": 0,
         "reroute_reason": None,
         "stream_emitted": False,
+        "show_doctors_in_response": False,
+        "show_guidance_in_response": False,
+        "doctor_discovery_executed": False,
+        "transition_reason": None,
+        "direct_question_topic": None,
         "prompt_tokens": 0,
         "completion_tokens": 0,
         "total_tokens": 0,
@@ -198,6 +247,7 @@ async def _run_turn(request: Request, payload: ChatRequest) -> ChatResponse:
         result["latency_ms"] = total_ms
 
     response = _build_chat_response(session_id, result)
+    _emit_turn_transition_log(session_id, message_id, result, response)
     intake = result.get("patient_intake") or {}
     await _safe_record_usage_log(
         db_manager, session_id, response, patient_name=intake.get("full_name")
@@ -284,13 +334,20 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
 
             async def _execute_graph() -> tuple[dict[str, Any], int]:
                 t0 = time.perf_counter()
+                message_id = f"msg-{gen.generation_id}"
                 graph_input = {
                     "messages": [HumanMessage(content=payload.message)],
                     "session_id": session_id,
+                    "message_id": message_id,
                     "user_input": payload.message,
                     "hop_count": 0,
                     "reroute_reason": None,
                     "stream_emitted": False,
+                    "show_doctors_in_response": False,
+                    "show_guidance_in_response": False,
+                    "doctor_discovery_executed": False,
+                    "transition_reason": None,
+                    "direct_question_topic": None,
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
                     "total_tokens": 0,
@@ -403,6 +460,9 @@ async def post_chat_stream(request: Request, payload: ChatRequest) -> StreamingR
                 result,
                 generation_status="COMPLETED",
                 generation_id=gen.generation_id,
+            )
+            _emit_turn_transition_log(
+                session_id, f"msg-{gen.generation_id}", result, chat_res
             )
             intake = result.get("patient_intake") or {}
             await _safe_record_usage_log(

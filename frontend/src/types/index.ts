@@ -57,6 +57,8 @@ export interface ChatResponse {
   workflow_stage?: string
   response_type?: string
   care_pathway?: string | null
+  conversational_intent?: string | null
+  transition_reason?: string | null
   possible_specialties?: string[]
   unsupported_specialties?: string[]
   classification_confidence?: number | null
