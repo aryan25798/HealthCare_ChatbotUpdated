@@ -15,7 +15,7 @@ async def test_sse_stream_and_spa_routes(test_app_context):
     async with client.stream(
         "POST",
         "/api/chat/stream",
-        json={"message": "I have heart palpitations"},
+        json={"message": "I have heart palpitations and want to see available cardiology doctors"},
     ) as resp:
         assert resp.status_code == 200
         assert "text/event-stream" in resp.headers.get("content-type", "")

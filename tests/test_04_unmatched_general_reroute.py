@@ -16,9 +16,19 @@ async def test_unmatched_general_symptom_reroutes_to_specialist(test_app_context
     # Use a phrase our ScriptedChatModel initially sends to General unless rerouted:
     # Let's test "mystery blurred vision" -> wait: in ScriptedChatModel "blurred vision" matched Specialised;
     # "mystery earache" hits General first -> MCP2 returns matched=False -> hop_count=1 -> Agent1 reroutes to Specialised!
-    res = await client.post(
+    t1 = await client.post(
         "/api/chat",
         json={"message": "I have a persistent mystery earache that won't go away"},
+    )
+    assert t1.status_code == 200
+    session_id = t1.json()["session_id"]
+
+    res = await client.post(
+        "/api/chat",
+        json={
+            "session_id": session_id,
+            "message": "It has been moderate for 3 days, constant pain.",
+        },
     )
     assert res.status_code == 200
     body = res.json()

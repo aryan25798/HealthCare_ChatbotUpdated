@@ -1,23 +1,28 @@
 import { useEffect, useRef, useState } from 'react'
-import { Loader2, Send, ShieldCheck } from 'lucide-react'
+import { Send, ShieldCheck, Square } from 'lucide-react'
 
 interface ChatComposerProps {
   disabled?: boolean
   loading?: boolean
+  isGenerating?: boolean
   emergencyPhone: string
   placeholder?: string
   onSend: (message: string) => void
+  onStop?: () => void
 }
 
 export function ChatComposer({
   disabled = false,
   loading = false,
+  isGenerating = false,
   emergencyPhone,
   placeholder = 'Type your message here...',
   onSend,
+  onStop,
 }: ChatComposerProps) {
   const [value, setValue] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const generating = isGenerating || loading
 
   useEffect(() => {
     const el = textareaRef.current
@@ -29,22 +34,34 @@ export function ChatComposer({
 
   const submit = () => {
     const trimmed = value.trim()
-    if (!trimmed || disabled || loading) return
+    if (!trimmed || disabled || generating) return
+
+    const wasFocused = document.activeElement === textareaRef.current
     onSend(trimmed)
     setValue('')
-    if (textareaRef.current) {
-      textareaRef.current.style.height = '42px'
+
+    const el = textareaRef.current
+    if (el) {
+      el.style.height = '42px'
+      // Preserve ChatGPT-style typing focus immediately after Enter or Send click
+      if (wasFocused || !('ontouchstart' in window)) {
+        requestAnimationFrame(() => {
+          textareaRef.current?.focus({ preventScroll: true })
+        })
+      }
     }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
-      submit()
+      if (!generating) {
+        submit()
+      }
     }
   }
 
-  const canSend = Boolean(value.trim()) && !disabled && !loading
+  const canSend = Boolean(value.trim()) && !disabled && !generating
   const telHref = `tel:${emergencyPhone.split('/')[0].replace(/[^+\d]/g, '')}`
 
   return (
@@ -57,29 +74,42 @@ export function ChatComposer({
             value={value}
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            disabled={disabled || loading}
+            disabled={disabled}
             aria-label="Message Aegis Care Coordinator"
-            placeholder={placeholder}
+            placeholder={
+              generating
+                ? 'Continue typing while response streams...'
+                : placeholder
+            }
             className="flex-1 resize-none bg-transparent text-[15px] leading-relaxed text-charcoal dark:text-[#EDF3F1] placeholder:text-charcoal-subtle dark:placeholder:text-[#768C87] focus:outline-none py-2 max-h-[144px] min-h-[42px] disabled:opacity-60"
           />
 
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!canSend}
-            aria-label="Send message"
-            className={`h-10 w-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors duration-150 mb-0.5 ${
-              canSend
-                ? 'bg-forest hover:bg-forest-hover dark:bg-[#1E7C72] dark:hover:bg-[#17645C] text-white'
-                : 'bg-stoneWarm dark:bg-pine-elevated text-charcoal-subtle/60 dark:text-[#5C706B] cursor-not-allowed'
-            }`}
-          >
-            {loading ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
+          {generating ? (
+            <button
+              type="button"
+              onClick={onStop}
+              aria-label="Stop generating"
+              title="Stop generating"
+              className="h-10 w-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors duration-150 mb-0.5 bg-charcoal hover:bg-charcoal/90 dark:bg-[#E7ECEA] dark:hover:bg-white text-white dark:text-[#111E1C]"
+            >
+              <Square className="w-3.5 h-3.5 fill-current" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!canSend}
+              aria-label="Send message"
+              title="Send message"
+              className={`h-10 w-10 rounded-full flex items-center justify-center flex-shrink-0 transition-colors duration-150 mb-0.5 ${
+                canSend
+                  ? 'bg-forest hover:bg-forest-hover dark:bg-[#1E7C72] dark:hover:bg-[#17645C] text-white'
+                  : 'bg-stoneWarm dark:bg-pine-elevated text-charcoal-subtle/60 dark:text-[#5C706B] cursor-not-allowed'
+              }`}
+            >
               <Send className="w-4 h-4" />
-            )}
-          </button>
+            </button>
+          )}
         </div>
 
         {/* Quiet Single-Line Emergency & Care Disclaimer */}

@@ -112,6 +112,11 @@ export function MessageRow({
           </div>
 
           <div className="flex items-center gap-1.5 flex-shrink-0">
+            {message.stopped && (
+              <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-stoneWarm dark:bg-pine-elevated text-charcoal-muted dark:text-[#A7BAB5]">
+                Stopped
+              </span>
+            )}
             <span className="text-[10px] text-charcoal-subtle dark:text-[#768C87]">
               {message.timestamp}
             </span>
@@ -157,7 +162,15 @@ export function MessageRow({
             )}
           </div>
         ) : (
-          <MarkdownText content={message.content} />
+          <div className="space-y-1">
+            <MarkdownText content={message.content} />
+            {isLatestAssistant && isStreaming && message.streaming && (
+              <span
+                aria-hidden="true"
+                className="inline-block w-1.5 h-4 align-middle bg-forest/70 dark:bg-forest-bright/80 rounded-sm animate-pulse ml-0.5"
+              />
+            )}
+          </div>
         )}
 
         {/* Urgent Emergency Care Directive */}

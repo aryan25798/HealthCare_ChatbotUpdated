@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from '../../api/client'
 import type {
   Appointment,
   ChatMessage,
   DoctorRecord,
+  GenerationStatus,
   SystemStatus,
 } from '../../types'
 
@@ -38,6 +39,7 @@ export function usePatientSession() {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [recovering, setRecovering] = useState<boolean>(true)
   const [sending, setSending] = useState<boolean>(false)
+  const [generationStatus, setGenerationStatus] = useState<GenerationStatus>('IDLE')
   const [stageLabel, setStageLabel] = useState<string | null>(null)
 
   const [emergencyCategory, setEmergencyCategory] = useState<string | null>(null)
@@ -48,6 +50,10 @@ export function usePatientSession() {
   const [mcpServerUsed, setMcpServerUsed] = useState<string | null>(null)
   const [lastSymptoms, setLastSymptoms] = useState<string>('')
   const [latestAppointment, setLatestAppointment] = useState<Appointment | null>(null)
+
+  const abortControllerRef = useRef<AbortController | null>(null)
+  const activeGenIdRef = useRef<string | null>(null)
+  const inFlightRef = useRef<boolean>(false)
 
   const refreshSystemStatus = useCallback(async () => {
     try {
@@ -60,6 +66,9 @@ export function usePatientSession() {
 
   useEffect(() => {
     void refreshSystemStatus()
+    return () => {
+      abortControllerRef.current?.abort()
+    }
   }, [refreshSystemStatus])
 
   // Recover existing conversation on refresh from /api/chat/history/{session_id}
@@ -134,10 +143,25 @@ export function usePatientSession() {
     }
   }, [sessionId])
 
+  const stopGeneration = useCallback(() => {
+    if (!inFlightRef.current) return
+    setGenerationStatus('CANCELLING')
+    const genId = activeGenIdRef.current
+    void api.stopGeneration(sessionId, genId).catch(() => {
+      // AbortController below still tears down stream cleanly
+    })
+    abortControllerRef.current?.abort()
+  }, [sessionId])
+
   const sendMessage = useCallback(
     async (textToSend: string) => {
       const trimmed = textToSend.trim()
-      if (!trimmed || sending) return
+      if (!trimmed || inFlightRef.current) return
+
+      inFlightRef.current = true
+      const controller = new AbortController()
+      abortControllerRef.current = controller
+      activeGenIdRef.current = null
 
       const now = formatTimeNow()
       const userMsg: ChatMessage = {
@@ -156,18 +180,23 @@ export function usePatientSession() {
           role: 'assistant',
           content: '',
           timestamp: now,
+          streaming: true,
         },
       ])
       setSending(true)
+      setGenerationStatus('GENERATING')
       setStageLabel('Reviewing your request')
       if (!activeDoctors.length) {
         setLastSymptoms(trimmed)
       }
 
       try {
+        let receivedMetadata = false
         await api.streamChat(sessionId, trimmed, {
-          onStatus: () => {
-            setStageLabel('Preparing care guidance')
+          signal: controller.signal,
+          onStatus: (_stage, label, generationId) => {
+            if (generationId) activeGenIdRef.current = generationId
+            setStageLabel(label || 'Preparing care guidance')
           },
           onToken: (chunk) => {
             setStageLabel(null)
@@ -177,22 +206,54 @@ export function usePatientSession() {
               )
             )
           },
-          onMetadata: (meta) => {
+          onStopped: (data) => {
+            receivedMetadata = true
             setStageLabel(null)
+            setGenerationStatus('STOPPED')
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, content: meta.reply || m.content, meta }
+                  ? {
+                      ...m,
+                      content: m.content || data.partial_text || '',
+                      streaming: false,
+                      stopped: true,
+                    }
+                  : m
+              )
+            )
+          },
+          onMetadata: (meta) => {
+            receivedMetadata = true
+            setStageLabel(null)
+            setGenerationStatus('COMPLETED')
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantId
+                  ? {
+                      ...m,
+                      content: meta.reply || m.content,
+                      meta,
+                      streaming: false,
+                    }
                   : m
               )
             )
             if (meta.emergency_flag) {
               setEmergencyCategory(meta.emergency_category || 'Medical Emergency')
+              setActiveDoctors([])
+              setGuidanceSteps([])
+              return
             }
             setActiveDoctors(meta.doctors || [])
             if (meta.guidance_steps?.length) {
               setGuidanceSteps(meta.guidance_steps)
-            } else if (meta.emergency_flag || meta.fallback_triggered) {
+            } else if (
+              meta.emergency_flag ||
+              meta.fallback_triggered ||
+              meta.response_type === 'clarification' ||
+              meta.response_type === 'domain_restriction'
+            ) {
               setGuidanceSteps([])
             }
             if (meta.speciality_or_issue) {
@@ -206,33 +267,59 @@ export function usePatientSession() {
             }
           },
         })
-      } catch (err) {
-        const errorText =
-          err instanceof Error
-            ? err.message
-            : 'Unable to reach our care reception desk right now. Please try again.'
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === assistantId
-              ? {
-                  ...m,
-                  content: '',
-                  error: errorText,
-                  failedPrompt: trimmed,
-                }
-              : m
+        if (!receivedMetadata) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, streaming: false } : m
+            )
           )
-        )
+        }
+      } catch (err) {
+        const isAbort =
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        if (isAbort) {
+          setGenerationStatus('STOPPED')
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? { ...m, streaming: false, stopped: true }
+                : m
+            )
+          )
+        } else {
+          setGenerationStatus('FAILED')
+          const errorText =
+            err instanceof Error
+              ? err.message
+              : 'Unable to reach our care reception desk right now. Please try again.'
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    streaming: false,
+                    error: errorText,
+                    failedPrompt: trimmed,
+                  }
+                : m
+            )
+          )
+        }
       } finally {
         setStageLabel(null)
         setSending(false)
+        inFlightRef.current = false
+        abortControllerRef.current = null
+        activeGenIdRef.current = null
       }
     },
-    [sending, sessionId, activeDoctors.length]
+    [sessionId, activeDoctors.length]
   )
 
   const retryMessage = useCallback(
     (failedMsgId: string, prompt: string) => {
+      if (inFlightRef.current) return
       setMessages((prev) => prev.filter((m) => m.id !== failedMsgId))
       void sendMessage(prompt)
     },
@@ -240,6 +327,9 @@ export function usePatientSession() {
   )
 
   const startNewSession = useCallback(() => {
+    if (inFlightRef.current) {
+      stopGeneration()
+    }
     const fresh = generateSessionId()
     try {
       localStorage.setItem(SESSION_STORAGE_KEY, fresh)
@@ -256,8 +346,9 @@ export function usePatientSession() {
     setMcpServerUsed(null)
     setLastSymptoms('')
     setLatestAppointment(null)
+    setGenerationStatus('IDLE')
     setRecovering(false)
-  }, [])
+  }, [stopGeneration])
 
   const appendConfirmedAppointment = useCallback((appt: Appointment) => {
     setLatestAppointment(appt)
@@ -279,6 +370,7 @@ export function usePatientSession() {
     messages,
     recovering,
     sending,
+    generationStatus,
     stageLabel,
     emergencyCategory,
     activeDoctors,
@@ -289,6 +381,7 @@ export function usePatientSession() {
     lastSymptoms,
     latestAppointment,
     sendMessage,
+    stopGeneration,
     retryMessage,
     startNewSession,
     appendConfirmedAppointment,

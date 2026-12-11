@@ -1,12 +1,16 @@
-"""Node 3: Agent 3 — Empathetic Response & Appointment Coordinator Agent."""
+"""Node 3: Agent 3 — Empathetic Clinical Intake, Care Coordination & Appointment Agent."""
 
 from __future__ import annotations
 
+import asyncio
 import re
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 
+from backend.agents.domain_guard import validate_healthcare_response
 from backend.agents.state import HospitalAgentState, IntakeExtraction
 from backend.config import get_settings
 from backend.database import crud
@@ -14,32 +18,20 @@ from backend.database.session import DatabaseManager
 from backend.llm_provider import DualLLMProvider
 from backend.security import redact_pii
 
-_SCHEMA_LEAK_RE = re.compile(
-    r"\b(Specialist_Doctor_Mapping|Specialist_Guidance|General_Issue_Doctor_Mapping|"
-    r"speciality_name|doctor_name|issue_name)\b"
-)
 _EMAIL_FIND_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _DATE_FIND_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _TIME_FIND_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
 _AGE_FIND_RE = re.compile(r"\b(?:age\s*[:=]?\s*|i\s*am\s*|aged\s+)(\d{1,3})\b", re.I)
 _PHONE_FIND_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s\-()]{7,14}\d)(?!\d)")
 
+TokenCallback = Callable[[str], Awaitable[None]]
+StatusCallback = Callable[[str, str], Awaitable[None]]
+IrreversibleCallback = Callable[[], Awaitable[None]]
 
-def sanitize_patient_output(text: str) -> str:
-    """Ensure zero raw SQL/Excel schema keys, JSON dicts, or stack traces leak to patients."""
-    if not text:
-        return ""
-    cleaned = _SCHEMA_LEAK_RE.sub("clinical record", text)
-    # Strip raw Python dict / JSON array lines if accidentally generated
-    lines = []
-    for line in cleaned.splitlines():
-        stripped = line.strip()
-        if (stripped.startswith("{") and stripped.endswith("}")) or (
-            stripped.startswith("[{") and stripped.endswith("}]")
-        ):
-            continue
-        lines.append(line)
-    return "\n".join(lines).strip()
+
+def sanitize_patient_output(text: str, *, booking_confirmed: bool = False) -> str:
+    """Enforce healthcare-safe response formatting before returning text to patients."""
+    return validate_healthcare_response(text, booking_confirmed=booking_confirmed)
 
 
 def _match_doctor_in_roster(
@@ -52,7 +44,6 @@ def _match_doctor_in_roster(
         name = doc.get("doctor_name", "")
         if name.lower() == cand_lower:
             return name
-    # Partial match on surname/first name (requires unique or exact substring match)
     matches = []
     for doc in doctors:
         name = doc.get("doctor_name", "")
@@ -154,18 +145,103 @@ def _format_doctors_summary(
     return "\n".join(lines)
 
 
+def _deterministic_followup_question(
+    complaint: str, clinical_context: dict[str, Any]
+) -> str:
+    """Pick 1 single relevant question targeting missing clinical information."""
+    missing_questions = [
+        ("duration", "When did these symptoms start, and have they been constant or intermittent?"),
+        ("severity", "How severe would you rate the discomfort right now (mild, moderate, or severe)?"),
+        ("associated_symptoms", "Are you experiencing any other associated symptoms along with this (such as nausea, dizziness, fever, or fatigue)?"),
+        ("pattern", "Have you noticed anything that makes the symptoms better or worse, or has this happened before?"),
+    ]
+    for key, question in missing_questions:
+        if not clinical_context.get(key):
+            return (
+                f"I'm sorry to hear you are dealing with {complaint.lower() if len(complaint) < 60 else 'these symptoms'}. "
+                "To help coordinate the right care for you, could you share a bit more detail?\n\n"
+                f"**{question}**"
+            )
+    return (
+        "Thank you for sharing your symptoms. Has anything made them noticeably worse or better so far?"
+    )
+
+
+async def _generate_or_stream_text(
+    llm_provider: DualLLMProvider,
+    messages: list[Any],
+    *,
+    token_callback: TokenCallback | None,
+    cancel_event: asyncio.Event | None,
+    state: HospitalAgentState,
+) -> tuple[str, dict[str, Any], bool]:
+    """Run real LLM streaming when token_callback is active, else synchronous ainvoke_text."""
+    if token_callback is not None:
+        collected: list[str] = []
+        telemetry: dict[str, Any] = {}
+        async for ev in llm_provider.astream_text(messages, cancel_event=cancel_event):
+            ev_type = ev.get("type")
+            if ev_type == "token":
+                delta = ev.get("text") or ""
+                if delta:
+                    collected.append(delta)
+                    await token_callback(delta)
+            elif ev_type == "stopped":
+                raise asyncio.CancelledError("Generation stopped by user.")
+            elif ev_type == "done":
+                res = ev["result"]
+                telemetry = {
+                    "llm_provider": res.llm_provider,
+                    "llm_model": res.llm_model,
+                    "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
+                    "completion_tokens": int(state.get("completion_tokens") or 0) + res.completion_tokens,
+                    "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
+                    "estimated_cost_usd": round(
+                        float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
+                        6,
+                    ),
+                    "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
+                }
+        return ("".join(collected), telemetry, bool(collected))
+
+    res = await llm_provider.ainvoke_text(messages)
+    telemetry = {
+        "llm_provider": res.llm_provider,
+        "llm_model": res.llm_model,
+        "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
+        "completion_tokens": int(state.get("completion_tokens") or 0) + res.completion_tokens,
+        "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
+        "estimated_cost_usd": round(
+            float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
+            6,
+        ),
+        "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
+    }
+    return (res.value, telemetry, False)
+
+
 async def agent3_coordinator_node(
     state: HospitalAgentState,
+    config: RunnableConfig | None = None,
     *,
     llm_provider: DualLLMProvider,
     db_manager: DatabaseManager,
 ) -> dict[str, Any]:
-    """Node 3: Empathetic clinical guidance, doctor selection/switching, intake & booking."""
+    """Node 3: Domain enforcement, clinical intake follow-up, care synthesis, doctor selection & booking."""
     settings = get_settings()
+    configurable = (config or {}).get("configurable") or {}
+    token_callback: TokenCallback | None = configurable.get("token_callback")
+    status_callback: StatusCallback | None = configurable.get("status_callback")
+    cancel_event: asyncio.Event | None = configurable.get("cancel_event")
+    mark_irreversible: IrreversibleCallback | None = configurable.get("mark_irreversible_callback")
+
     user_input = (state.get("user_input") or "").strip()
     intent = state.get("intent") or "Non-medical"
+    workflow_stage = state.get("workflow_stage") or "INITIAL"
     care_type = state.get("care_type")
     speciality_or_issue = state.get("speciality_or_issue")
+    chief_complaint = state.get("chief_complaint") or redact_pii(user_input)
+    clinical_context = dict(state.get("clinical_context") or {})
     retrieved_doctors = list(state.get("retrieved_doctors") or [])
     rejected_doctors = list(state.get("rejected_doctors") or [])
     guidance_steps = list(state.get("guidance_steps") or [])
@@ -174,9 +250,31 @@ async def agent3_coordinator_node(
     fallback_triggered = bool(state.get("fallback_triggered"))
     doctor_switch_requested = bool(state.get("doctor_switch_requested"))
 
+    # Case 0: Out-of-scope / Veterinary / Adversarial rejection (ZERO unrestricted LLM call)
+    if workflow_stage == "DOMAIN_RESTRICTED" or intent == "Out-of-scope" or state.get("domain_allowed") is False:
+        reply = sanitize_patient_output(
+            state.get("final_response")
+            or (
+                f"I am the Care Coordinator at **{settings.hospital_name}** and can only assist with "
+                "human healthcare concerns, hospital departments, physician discovery, and appointments."
+            )
+        )
+        return {
+            "mcp_server_used": "none",
+            "retrieved_doctors": [],
+            "guidance_steps": [],
+            "selected_doctor": None,
+            "workflow_stage": "DOMAIN_RESTRICTED",
+            "response_type": "domain_restriction",
+            "stream_emitted": False,
+            "final_response": reply,
+            "agent_route": state.get("agent_route") or "agent3_domain_restricted",
+            "messages": [AIMessage(content=reply)],
+        }
+
     # Case 1: Verified hospital care-desk fallback (MCP unavailable / empty / hop_count >= 2)
     if fallback_triggered:
-        text = (
+        text = sanitize_patient_output(
             f"I want to make sure you receive accurate, verified care at **{settings.hospital_name}**.\n\n"
             "I could not verify a live physician roster match for your request right now. "
             "To avoid giving unverified doctor names or schedules, please contact our Hospital Care Desk directly:\n"
@@ -185,60 +283,116 @@ async def agent3_coordinator_node(
             "Please note that I do not diagnose medical conditions or prescribe medications. "
             "If your symptoms worsen suddenly, please call emergency services immediately."
         )
-        text = sanitize_patient_output(text)
         return {
+            "workflow_stage": "HANDOFF_REQUIRED",
+            "response_type": "operational_error",
+            "stream_emitted": False,
             "final_response": text,
             "agent_route": state.get("agent_route") or "agent3_verified_fallback",
             "messages": [AIMessage(content=text)],
         }
 
-    # Case 2: Non-medical query (no MCP servers called)
+    # Case 2: Hospital-scoped greetings & operational questions (No MCP servers called)
     if intent == "Non-medical" and not retrieved_doctors:
         prompt = [
             SystemMessage(
                 content=(
-                    f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}. "
-                    "Answer this non-medical or greeting message politely and concisely. "
-                    "Mention that you can help patients prepare for appointments and connect with "
-                    "General Physicians or Specialists (Cardiology, Neurology, Orthopedics, Gastroenterology). "
-                    "Never diagnose or prescribe."
+                    f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
+                    f"Hospital Care Desk: {settings.hospital_desk_phone}. 24/7 Emergency: {settings.hospital_emergency_phone}.\n"
+                    "Answer ONLY hospital-related operational inquiries (e.g., visiting hours 10:00 AM–8:00 PM, "
+                    "how appointment booking works, supported departments: General Medicine, Cardiology, Neurology, "
+                    "Orthopedics, Gastroenterology) or respond warmly to polite greetings.\n"
+                    "STRICT DOMAIN POLICY: Never answer politics, general trivia, weather, finance/crypto, coding/Python, "
+                    "jokes, or animal/veterinary questions. If someone tries to divert you off-topic, politely state "
+                    "you only assist with human healthcare and hospital services.\n"
+                    "Never diagnose conditions or prescribe medications."
                 )
             ),
             HumanMessage(content=redact_pii(user_input)),
         ]
+        streamed = False
         try:
-            res = await llm_provider.ainvoke_text(prompt)
-            reply = sanitize_patient_output(res.value)
-            telemetry = {
-                "llm_provider": res.llm_provider,
-                "llm_model": res.llm_model,
-                "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
-                "completion_tokens": int(state.get("completion_tokens") or 0)
-                + res.completion_tokens,
-                "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
-                "estimated_cost_usd": round(
-                    float(state.get("estimated_cost_usd") or 0.0)
-                    + res.estimated_cost_usd,
-                    6,
-                ),
-                "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
-            }
+            raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                llm_provider,
+                prompt,
+                token_callback=token_callback,
+                cancel_event=cancel_event,
+                state=state,
+            )
+            reply = sanitize_patient_output(raw_reply)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             reply = (
-                f"Hello! Welcome to **{settings.hospital_name}**. I can help route your symptoms "
-                "to our General Physicians or Specialists (Cardiology, Neurology, Orthopedics, Gastroenterology) "
-                "and assist with booking an appointment. How are you feeling today?"
+                f"Hello! Welcome to **{settings.hospital_name}**. I can help understand your symptoms, "
+                "guide you before a consultation, and connect you with our General Physicians or Specialists "
+                "(Cardiology, Neurology, Orthopedics, Gastroenterology). How are you feeling today?"
             )
             telemetry = {}
         return {
             "mcp_server_used": "none",
+            "workflow_stage": "COMPLAINT_UNDERSTANDING",
+            "response_type": "conversational",
+            "stream_emitted": streamed,
             "final_response": reply,
             "agent_route": "agent3_non_medical",
             "messages": [AIMessage(content=reply)],
             **telemetry,
         }
 
-    # Case 3: Active doctor list continuation (doctor switch OR intake/booking)
+    # Case 3: Two-Stage Clinical Intake Follow-Up (Stage 1 & 2 — BEFORE showing doctor lists)
+    if workflow_stage == "FOLLOW_UP_REQUIRED":
+        known_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_context.items() if v]
+        known_summary = ", ".join(known_parts) if known_parts else "none provided yet"
+        followup_prompt = [
+            SystemMessage(
+                content=(
+                    f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name} performing Stage 1–2 patient intake.\n"
+                    f"Chief complaint reported so far: {chief_complaint}\n"
+                    f"Details already provided by the patient (DO NOT ask for these again): {known_summary}\n\n"
+                    "Respond naturally in 2 concise parts:\n"
+                    "1. Briefly acknowledge the patient's complaint with empathy (1 sentence).\n"
+                    "2. Ask ONE clear, context-relevant follow-up question about missing details (for example: onset/duration, "
+                    "severity, constant vs. intermittent pattern, or associated symptoms) — NEVER ask for anything already listed above.\n"
+                    "STRICT CLINICAL RULES:\n"
+                    "- Do NOT list or recommend doctors yet.\n"
+                    "- Do NOT diagnose any condition or suggest/prescribe medication.\n"
+                    "- Keep it concise, calm, and patient-friendly."
+                )
+            ),
+            HumanMessage(content=redact_pii(user_input)),
+        ]
+        streamed = False
+        try:
+            raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                llm_provider,
+                followup_prompt,
+                token_callback=token_callback,
+                cancel_event=cancel_event,
+                state=state,
+            )
+            reply = sanitize_patient_output(raw_reply)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            reply = _deterministic_followup_question(chief_complaint, clinical_context)
+            telemetry = {}
+
+        return {
+            "mcp_server_used": "none",
+            "retrieved_doctors": [],
+            "guidance_steps": [],
+            "selected_doctor": None,
+            "workflow_stage": "FOLLOW_UP_REQUIRED",
+            "response_type": "clarification",
+            "stream_emitted": streamed,
+            "final_response": reply,
+            "agent_route": "agent3_clinical_intake",
+            "messages": [AIMessage(content=reply)],
+            **telemetry,
+        }
+
+    # Case 4: Active doctor list continuation (doctor switch OR intake/booking)
     is_continuation = (
         state.get("agent_route", "").startswith("agent1_switch")
         or state.get("agent_route", "").startswith("agent1_intake")
@@ -246,7 +400,6 @@ async def agent3_coordinator_node(
     )
     if is_continuation and retrieved_doctors:
         extracted = _regex_fallback_intake(user_input, retrieved_doctors)
-        # Also try structured extraction if LLM needed for complex natural-language intake
         if not extracted.wants_doctor_switch and not (
             extracted.full_name and extracted.phone and extracted.email
         ):
@@ -267,7 +420,6 @@ async def agent3_coordinator_node(
                     IntakeExtraction, struct_prompt
                 )
                 llm_ext: IntakeExtraction = res.value
-                # Merge non-empty values preferring regex exactness for email/date/time
                 extracted = IntakeExtraction(
                     wants_doctor_switch=extracted.wants_doctor_switch
                     or llm_ext.wants_doctor_switch,
@@ -299,7 +451,6 @@ async def agent3_coordinator_node(
                 if matched_rej and matched_rej not in rejected_doctors:
                     rejected_doctors.append(matched_rej)
 
-            # If user said "I don't want this doctor" without naming one, exclude selected or first shown
             if not extracted.rejected_doctor_names:
                 target_to_exclude = selected_doctor or (
                     next(
@@ -338,6 +489,9 @@ async def agent3_coordinator_node(
                 "rejected_doctors": rejected_doctors,
                 "selected_doctor": selected_doctor,
                 "doctor_switch_requested": False,
+                "workflow_stage": "DOCTOR_DISCOVERY",
+                "response_type": "doctor_results",
+                "stream_emitted": False,
                 "final_response": reply,
                 "agent_route": "agent3_doctor_switch",
                 "messages": [AIMessage(content=reply)],
@@ -369,7 +523,6 @@ async def agent3_coordinator_node(
         if extracted.emergency_contact:
             intake["emergency_contact"] = extracted.emergency_contact
 
-        # Verify all 5 mandatory patient intake requirements before confirming
         missing: list[str] = []
         if not intake.get("full_name"):
             missing.append("Full Name")
@@ -385,6 +538,8 @@ async def agent3_coordinator_node(
         if missing:
             slot_hint = ""
             if selected_doctor and intake.get("appointment_date") and not intake.get("appointment_time"):
+                if status_callback:
+                    await status_callback("checking_slots", "Looking for appointment slots...")
                 try:
                     async with db_manager.session_factory() as session:
                         slots = await crud.get_available_slots(
@@ -399,23 +554,30 @@ async def agent3_coordinator_node(
                 except ValueError:
                     pass
 
-            reply = (
+            reply = sanitize_patient_output(
                 "Before I can confirm your appointment, please provide the remaining required patient details:\n"
                 + "\n".join(f"- {item}" for item in missing)
                 + slot_hint
                 + "\n\nYou can also click **Select & Book** on any doctor card to complete the guided booking form."
             )
-            reply = sanitize_patient_output(reply)
             return {
                 "selected_doctor": selected_doctor,
                 "patient_intake": intake,
                 "booking_confirmed": False,
+                "workflow_stage": "PATIENT_DETAILS_COLLECTION",
+                "response_type": "appointment_options",
+                "stream_emitted": False,
                 "final_response": reply,
                 "agent_route": "agent3_intake_prompt",
                 "messages": [AIMessage(content=reply)],
             }
 
-        # All 5 requirements present -> book transactionally in hospital_ops.db
+        # All 5 requirements present -> protect transaction from mid-commit cancellation and persist
+        if status_callback:
+            await status_callback("booking_appointment", "Preparing your appointment details...")
+        if mark_irreversible:
+            await mark_irreversible()
+
         try:
             async with db_manager.session_factory() as session:
                 _, appointment = await crud.book_appointment(
@@ -430,11 +592,11 @@ async def agent3_coordinator_node(
                     care_type=care_type or "General",
                     appointment_date=intake["appointment_date"],
                     appointment_time=intake["appointment_time"],
-                    symptoms_summary=intake.get("symptoms_summary") or user_input,
+                    symptoms_summary=intake.get("symptoms_summary") or chief_complaint,
                     blood_group=intake.get("blood_group"),
                     emergency_contact=intake.get("emergency_contact"),
                 )
-            reply = (
+            reply = sanitize_patient_output(
                 "Your appointment has been officially confirmed!\n\n"
                 f"- **Appointment ID:** {appointment.appointment_id}\n"
                 f"- **Patient:** {appointment.patient_name}\n"
@@ -443,32 +605,38 @@ async def agent3_coordinator_node(
                 f"- **Date & Time:** {appointment.appointment_date} at {appointment.appointment_time}\n"
                 f"- **Status:** {appointment.status}\n\n"
                 "Please arrive 15 minutes early with any prior medical records. "
-                f"For changes or urgent questions, call {settings.hospital_desk_phone}."
+                f"For changes or urgent questions, call {settings.hospital_desk_phone}.",
+                booking_confirmed=True,
             )
-            reply = sanitize_patient_output(reply)
             return {
                 "selected_doctor": selected_doctor,
                 "patient_intake": intake,
                 "booking_confirmed": True,
                 "appointment_id": appointment.appointment_id,
+                "workflow_stage": "BOOKING_CONFIRMATION",
+                "response_type": "booking_confirmation",
+                "stream_emitted": False,
                 "final_response": reply,
                 "agent_route": "agent3_booking_confirmed",
                 "messages": [AIMessage(content=reply)],
             }
         except crud.SlotConflictError as exc:
-            reply = (
+            reply = sanitize_patient_output(
                 f"{exc}\n\nPlease choose another time slot or another doctor from the available roster."
             )
             return {
                 "selected_doctor": selected_doctor,
                 "patient_intake": intake,
                 "booking_confirmed": False,
-                "final_response": sanitize_patient_output(reply),
+                "workflow_stage": "APPOINTMENT_SELECTION",
+                "response_type": "appointment_options",
+                "stream_emitted": False,
+                "final_response": reply,
                 "agent_route": "agent3_slot_conflict",
                 "messages": [AIMessage(content=reply)],
             }
         except ValueError as exc:
-            reply = (
+            reply = sanitize_patient_output(
                 f"I noticed a validation issue with your booking details: {exc}\n"
                 "Please review and resend your corrected details or use the guided booking form."
             )
@@ -476,82 +644,88 @@ async def agent3_coordinator_node(
                 "selected_doctor": selected_doctor,
                 "patient_intake": intake,
                 "booking_confirmed": False,
-                "final_response": sanitize_patient_output(reply),
+                "workflow_stage": "PATIENT_DETAILS_COLLECTION",
+                "response_type": "appointment_options",
+                "stream_emitted": False,
+                "final_response": reply,
                 "agent_route": "agent3_validation_error",
                 "messages": [AIMessage(content=reply)],
             }
 
-    # Case 4: Fresh clinical triage synthesis (Specialised or General)
+    # Case 5: Stage 3, 4 & 5 — Care Coordination Synthesis + Verified Doctor Discovery
     remaining_doctors = [
         d for d in retrieved_doctors if d.get("doctor_name") not in rejected_doctors
     ]
-    intake["symptoms_summary"] = redact_pii(user_input)
+    intake["symptoms_summary"] = redact_pii(
+        f"{chief_complaint} ({', '.join(f'{k}: {v}' for k, v in clinical_context.items() if v)})".strip(" ()")
+    )
 
     guidance_block = "\n".join(
         f"{idx}. {step}" for idx, step in enumerate(guidance_steps, start=1)
     )
     doctors_block = _format_doctors_summary(remaining_doctors, max_inline=10)
-
-    # Use LLM to compose a brief, warm clinical-safety intro + clarifying question (never diagnosing/prescribing)
-    intro = (
-        f"Thank you for sharing what you're experiencing. While I cannot diagnose conditions or prescribe medication, "
-        f"I can help prepare you for a **{speciality_or_issue}** ({care_type}) consultation at **{settings.hospital_name}**."
+    footer_sections = (
+        f"**Recommended Pre-Consultation Steps ({speciality_or_issue}):**\n{guidance_block}\n\n"
+        f"**Available {speciality_or_issue} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}\n\n"
+        "To schedule your appointment, click **Select & Book** on any doctor card (or tell me your preferred doctor, "
+        "full name, age, gender, phone, email, date, and time). You can also say *\"show other doctors\"* anytime."
     )
-    clarifying_q = "How long have these symptoms been present, and are there any other changes you've noticed?"
 
+    intro = (
+        f"Thank you for sharing those details. While I cannot diagnose medical conditions or prescribe medication, "
+        f"based on what you've described, consulting with our **{speciality_or_issue}** ({care_type}) team at "
+        f"**{settings.hospital_name}** is an appropriate next step."
+    )
+
+    streamed = False
     try:
+        ctx_notes = ", ".join(f"{k}: {v}" for k, v in clinical_context.items() if v)
         synth_prompt = [
             SystemMessage(
                 content=(
                     f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}. "
-                    "Write 2 concise, reassuring sentences acknowledging the patient's symptoms and asking "
-                    "1 brief clarifying clinical question (duration/severity/triggers). "
+                    "Briefly summarize what the patient reported and explain in 2 concise, reassuring sentences "
+                    f"why connecting with our {speciality_or_issue} ({care_type}) team is a helpful next step for evaluation "
+                    "and pre-consultation preparation. "
                     "STRICT RULES: Never diagnose any disease, never prescribe or recommend specific drugs, "
                     "and never invent doctor names."
                 )
             ),
             HumanMessage(
-                content=f"Department: {speciality_or_issue} ({care_type}). Patient message: {redact_pii(user_input)}"
+                content=(
+                    f"Department: {speciality_or_issue} ({care_type}). Chief complaint: {chief_complaint}. "
+                    f"Collected context: {ctx_notes or 'initial presentation'}. Latest patient message: {redact_pii(user_input)}"
+                )
             ),
         ]
-        res = await llm_provider.ainvoke_text(synth_prompt)
-        candidate_intro = sanitize_patient_output(res.value)
+        raw_intro, telemetry, streamed = await _generate_or_stream_text(
+            llm_provider,
+            synth_prompt,
+            token_callback=token_callback,
+            cancel_event=cancel_event,
+            state=state,
+        )
+        candidate_intro = sanitize_patient_output(raw_intro)
         if candidate_intro:
             intro = candidate_intro
-            clarifying_q = ""
-        telemetry = {
-            "llm_provider": res.llm_provider,
-            "llm_model": res.llm_model,
-            "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
-            "completion_tokens": int(state.get("completion_tokens") or 0)
-            + res.completion_tokens,
-            "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
-            "estimated_cost_usd": round(
-                float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
-                6,
-            ),
-            "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
-        }
+    except asyncio.CancelledError:
+        raise
     except Exception:
         telemetry = {}
 
-    parts = [intro]
-    if clarifying_q:
-        parts.append(clarifying_q)
-    parts.append(f"**Recommended Pre-Consultation Steps ({speciality_or_issue}):**\n{guidance_block}")
-    parts.append(
-        f"**Available {speciality_or_issue} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}"
-    )
-    parts.append(
-        "To schedule your appointment, click **Select & Book** on any doctor card (or tell me your preferred doctor, "
-        "full name, age, gender, phone, email, date, and time). You can also say *\"show other doctors\"* anytime."
-    )
+    # If live streaming already emitted the intro, emit the structured guidance/roster summary cleanly next
+    if streamed and token_callback is not None:
+        sanitized_footer = sanitize_patient_output(footer_sections)
+        await token_callback("\n\n" + sanitized_footer)
 
-    final_text = sanitize_patient_output("\n\n".join(parts))
+    final_text = sanitize_patient_output(f"{intro}\n\n{footer_sections}")
     return {
         "patient_intake": intake,
         "booking_confirmed": False,
         "appointment_id": None,
+        "workflow_stage": "DOCTOR_DISCOVERY",
+        "response_type": "doctor_results",
+        "stream_emitted": streamed,
         "final_response": final_text,
         "agent_route": f"agent3_{care_type.lower() if care_type else 'clinical'}",
         "messages": [AIMessage(content=final_text)],

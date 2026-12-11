@@ -9,10 +9,10 @@ import pytest
 async def test_doctor_switching_and_mandatory_intake_validation(test_app_context):
     client = test_app_context["client"]
 
-    # Turn 1: Cardiology query returns all 25 doctors
+    # Turn 1: Cardiology direct doctor request returns all 25 doctors
     t1 = await client.post(
         "/api/chat",
-        json={"message": "I have irregular heart palpitations since last week"},
+        json={"message": "I have irregular heart palpitations since last week, please show available cardiologists"},
     )
     assert t1.status_code == 200
     b1 = t1.json()

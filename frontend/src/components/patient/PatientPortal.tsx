@@ -26,6 +26,7 @@ export function PatientPortal() {
     lastSymptoms,
     latestAppointment,
     sendMessage,
+    stopGeneration,
     retryMessage,
     startNewSession,
     appendConfirmedAppointment,
@@ -139,8 +140,10 @@ export function PatientPortal() {
       {/* Consistent Bottom-Anchored Message Composer */}
       <ChatComposer
         loading={sending}
+        isGenerating={sending}
         emergencyPhone={emergencyPhone}
         onSend={(text) => void sendMessage(text)}
+        onStop={stopGeneration}
       />
 
       {/* On-Demand Contextual Care Drawer */}

@@ -13,6 +13,11 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
 
 
+class StopGenerationRequest(BaseModel):
+    session_id: str = Field(min_length=1, max_length=128)
+    generation_id: str | None = Field(default=None, max_length=128)
+
+
 class DoctorItem(BaseModel):
     id: int | None = None
     doctor_name: str
@@ -36,6 +41,10 @@ class ChatResponse(BaseModel):
     booking_confirmed: bool = False
     appointment_id: str | None = None
     fallback_triggered: bool = False
+    workflow_stage: str = "INITIAL"
+    response_type: str = "conversational"
+    generation_status: str = "COMPLETED"
+    generation_id: str | None = None
     agent_route: str = ""
     llm_provider: str = ""
     llm_model: str = ""

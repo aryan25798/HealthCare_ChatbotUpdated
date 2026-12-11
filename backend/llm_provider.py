@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -85,6 +87,26 @@ def _extract_tokens(msg: Any) -> tuple[int, int, int]:
             tot = int(tok.get("total_tokens") or (inp + out))
             return (inp, out, tot)
     return (0, 0, 0)
+
+
+def _extract_chunk_text(chunk: Any) -> str:
+    """Normalize text delta from LangChain AIMessageChunk across Gemini and OpenAI."""
+    if chunk is None:
+        return ""
+    content = getattr(chunk, "content", chunk)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for part in content:
+            if isinstance(part, dict):
+                txt = part.get("text")
+                if txt:
+                    parts.append(str(txt))
+            elif part:
+                parts.append(str(part))
+        return "".join(parts)
+    return str(content) if content else ""
 
 
 def resolve_provider_specs() -> tuple[ProviderSpec, ProviderSpec | None]:
@@ -306,3 +328,100 @@ class DualLLMProvider:
             latency_ms=latency_ms,
             failover_used=failover_used,
         )
+
+    async def astream_text(
+        self,
+        messages: list[BaseMessage],
+        cancel_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream real incremental tokens from primary/fallback LLM with cancellation support."""
+        t0 = time.perf_counter()
+        candidates: list[tuple[Runnable, ProviderSpec, bool]] = [
+            (self.primary, self.primary_spec, False)
+        ]
+        if self.fallback is not None and self.fallback_spec is not None:
+            candidates.append((self.fallback, self.fallback_spec, True))
+
+        last_exc: Exception | None = None
+        for model_runnable, spec, is_fallback in candidates:
+            full_text_parts: list[str] = []
+            prompt_tok = 0
+            comp_tok = 0
+            total_tok = 0
+            stream_iter = None
+            emitted_any = False
+            try:
+                stream_iter = model_runnable.astream(messages)
+                async for chunk in stream_iter:
+                    if cancel_event is not None and cancel_event.is_set():
+                        if hasattr(stream_iter, "aclose"):
+                            try:
+                                await stream_iter.aclose()
+                            except Exception:
+                                pass
+                        yield {
+                            "type": "stopped",
+                            "partial_text": "".join(full_text_parts),
+                            "llm_provider": spec.provider,
+                            "llm_model": spec.model,
+                        }
+                        return
+
+                    delta = _extract_chunk_text(chunk)
+                    if delta:
+                        emitted_any = True
+                        full_text_parts.append(delta)
+                        yield {"type": "token", "text": delta}
+
+                    p_t, c_t, t_t = _extract_tokens(chunk)
+                    if t_t > 0 or p_t > 0 or c_t > 0:
+                        prompt_tok = max(prompt_tok, p_t)
+                        comp_tok = max(comp_tok, c_t)
+                        total_tok = max(total_tok, t_t)
+
+                full_text = "".join(full_text_parts)
+                if total_tok == 0 and full_text:
+                    comp_tok = max(1, len(full_text) // 4)
+                    prompt_tok = max(1, sum(len(str(m.content)) for m in messages) // 4)
+                    total_tok = prompt_tok + comp_tok
+                latency_ms = int((time.perf_counter() - t0) * 1000)
+
+                yield {
+                    "type": "done",
+                    "result": LLMCallResult(
+                        value=full_text,
+                        llm_provider=spec.provider,
+                        llm_model=spec.model,
+                        prompt_tokens=prompt_tok,
+                        completion_tokens=comp_tok,
+                        total_tokens=total_tok,
+                        estimated_cost_usd=estimate_cost_usd(
+                            spec.provider, spec.model, prompt_tok, comp_tok
+                        ),
+                        latency_ms=latency_ms,
+                        failover_used=is_fallback,
+                    ),
+                }
+                return
+            except asyncio.CancelledError:
+                if hasattr(stream_iter, "aclose"):
+                    try:
+                        await stream_iter.aclose()
+                    except Exception:
+                        pass
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if emitted_any or hasattr(stream_iter, "aclose"):
+                    try:
+                        if hasattr(stream_iter, "aclose"):
+                            await stream_iter.aclose()
+                    except Exception:
+                        pass
+                # Only fail over if primary failed before emitting tokens
+                if not emitted_any and not is_fallback and self.fallback is not None:
+                    continue
+                raise
+
+        if last_exc is not None:
+            raise last_exc

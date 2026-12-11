@@ -45,9 +45,25 @@ async def test_specialist_returns_all_25_doctors_and_guidance(
     test_app_context, prompt: str, expected_speciality: str
 ):
     client = test_app_context["client"]
-    res = await client.post("/api/chat", json={"message": prompt})
-    assert res.status_code == 200
-    body = res.json()
+    # Turn 1: initial symptom complaint asks follow-up or proceeds if rich details exist
+    res1 = await client.post("/api/chat", json={"message": prompt})
+    assert res1.status_code == 200
+    b1 = res1.json()
+    session_id = b1["session_id"]
+
+    if b1["response_type"] == "clarification":
+        assert b1["doctors"] == []
+        res = await client.post(
+            "/api/chat",
+            json={
+                "session_id": session_id,
+                "message": "It started 3 days ago, feels moderate, and is intermittent.",
+            },
+        )
+        assert res.status_code == 200
+        body = res.json()
+    else:
+        body = b1
 
     assert body["emergency_flag"] is False
     assert body["intent"] == "Specialised"

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from functools import partial
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 
 from backend.agents.agent1_orchestrator import agent1_orchestrator_node
@@ -47,35 +47,35 @@ def build_hospital_graph(
     """Compile the Hospital Multi-Agent LangGraph state machine."""
     graph = StateGraph(HospitalAgentState)
 
+    async def _node_agent1(state: HospitalAgentState) -> dict[str, Any]:
+        return await agent1_orchestrator_node(state, llm_provider=llm_provider)
+
+    async def _node_agent2a(
+        state: HospitalAgentState, config: RunnableConfig
+    ) -> dict[str, Any]:
+        return await agent2a_specialist_node(
+            state, config=config, llm_provider=llm_provider, mcp_client=mcp_client
+        )
+
+    async def _node_agent2b(
+        state: HospitalAgentState, config: RunnableConfig
+    ) -> dict[str, Any]:
+        return await agent2b_general_node(
+            state, config=config, llm_provider=llm_provider, mcp_client=mcp_client
+        )
+
+    async def _node_agent3(
+        state: HospitalAgentState, config: RunnableConfig
+    ) -> dict[str, Any]:
+        return await agent3_coordinator_node(
+            state, config=config, llm_provider=llm_provider, db_manager=db_manager
+        )
+
     graph.add_node("emergency_gate", emergency_gate_node)
-    graph.add_node(
-        "agent1_orchestrator",
-        partial(agent1_orchestrator_node, llm_provider=llm_provider),
-    )
-    graph.add_node(
-        "agent2a_specialist",
-        partial(
-            agent2a_specialist_node,
-            llm_provider=llm_provider,
-            mcp_client=mcp_client,
-        ),
-    )
-    graph.add_node(
-        "agent2b_general",
-        partial(
-            agent2b_general_node,
-            llm_provider=llm_provider,
-            mcp_client=mcp_client,
-        ),
-    )
-    graph.add_node(
-        "agent3_coordinator",
-        partial(
-            agent3_coordinator_node,
-            llm_provider=llm_provider,
-            db_manager=db_manager,
-        ),
-    )
+    graph.add_node("agent1_orchestrator", _node_agent1)
+    graph.add_node("agent2a_specialist", _node_agent2a)
+    graph.add_node("agent2b_general", _node_agent2b)
+    graph.add_node("agent3_coordinator", _node_agent3)
 
     graph.add_edge(START, "emergency_gate")
     graph.add_conditional_edges(

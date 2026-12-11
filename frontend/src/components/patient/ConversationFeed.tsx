@@ -46,7 +46,9 @@ export function ConversationFeed({
 
   useEffect(() => {
     if (autoScroll) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+      bottomRef.current?.scrollIntoView({
+        behavior: isStreaming ? 'auto' : 'smooth',
+      })
     }
   }, [messages, isStreaming, autoScroll])
 

@@ -37,7 +37,7 @@ async def test_unreachable_mcp_specialist_returns_verified_fallback(
         ) as client:
             res = await client.post(
                 "/api/chat",
-                json={"message": "I have heart palpitations and high blood pressure"},
+                json={"message": "Show me available cardiology doctors for heart palpitations and high blood pressure"},
             )
             assert res.status_code == 200
             body = res.json()

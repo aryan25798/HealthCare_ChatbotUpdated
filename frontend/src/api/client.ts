@@ -77,53 +77,83 @@ export const api = {
       body: JSON.stringify({ session_id, message }),
     }),
 
+  stopGeneration: (session_id: string, generation_id?: string | null) =>
+    request<{ session_id: string; generation_id: string | null; status: string }>(
+      '/api/chat/stop',
+      {
+        method: 'POST',
+        body: JSON.stringify({ session_id, generation_id }),
+      }
+    ),
+
   streamChat: async (
     session_id: string,
     message: string,
     handlers: {
       onToken: (text: string) => void
       onMetadata: (meta: ChatResponse) => void
-      onStatus?: (stage: string) => void
+      onStatus?: (stage: string, label?: string, generationId?: string) => void
+      onStopped?: (data: { partial_text?: string; generation_id?: string }) => void
+      signal?: AbortSignal
     }
   ): Promise<void> => {
     const res = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ session_id, message }),
+      signal: handlers.signal,
     })
     if (!res.ok || !res.body) {
-      throw new ApiError(res.status, 'Failed to stream clinical response.')
+      let errMsg = 'Failed to stream clinical response.'
+      try {
+        const data = await res.json()
+        if (data?.detail) errMsg = String(data.detail)
+      } catch {
+        // ignore non-json error body
+      }
+      throw new ApiError(res.status, errMsg)
     }
     const reader = res.body.getReader()
     const decoder = new TextDecoder()
     let buffer = ''
 
-    while (true) {
-      const { value, done } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      const blocks = buffer.split('\n\n')
-      buffer = blocks.pop() || ''
+    try {
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split('\n\n')
+        buffer = blocks.pop() || ''
 
-      for (const block of blocks) {
-        const lines = block.split('\n')
-        let eventName = 'message'
-        let dataLine = ''
-        for (const line of lines) {
-          if (line.startsWith('event:')) eventName = line.slice(6).trim()
-          if (line.startsWith('data:')) dataLine += line.slice(5).trim()
+        for (const block of blocks) {
+          const lines = block.split('\n')
+          let eventName = 'message'
+          let dataLine = ''
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim()
+            if (line.startsWith('data:')) dataLine += line.slice(5).trim()
+          }
+          if (!dataLine) continue
+          const parsed = JSON.parse(dataLine)
+          if (eventName === 'status' && handlers.onStatus) {
+            handlers.onStatus(parsed.stage, parsed.label, parsed.generation_id)
+          } else if (eventName === 'token') {
+            handlers.onToken(parsed.text || '')
+          } else if (eventName === 'metadata') {
+            handlers.onMetadata(parsed as ChatResponse)
+          } else if (eventName === 'stopped') {
+            handlers.onStopped?.(parsed)
+            return
+          } else if (eventName === 'error') {
+            throw new ApiError(500, parsed.detail || 'Streaming error')
+          }
         }
-        if (!dataLine) continue
-        const parsed = JSON.parse(dataLine)
-        if (eventName === 'status' && handlers.onStatus) {
-          handlers.onStatus(parsed.stage)
-        } else if (eventName === 'token') {
-          handlers.onToken(parsed.text || '')
-        } else if (eventName === 'metadata') {
-          handlers.onMetadata(parsed as ChatResponse)
-        } else if (eventName === 'error') {
-          throw new ApiError(500, parsed.detail || 'Streaming error')
-        }
+      }
+    } finally {
+      try {
+        await reader.cancel()
+      } catch {
+        // ignore already closed reader
       }
     }
   },

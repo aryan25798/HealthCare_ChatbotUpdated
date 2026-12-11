@@ -16,6 +16,7 @@ from backend.agents.graph import build_hospital_graph
 from backend.api import admin as admin_router
 from backend.api import appointments as appointments_router
 from backend.api import chat as chat_router
+from backend.api.stream_manager import StreamSessionManager
 from backend.config import Settings, get_settings
 from backend.database.session import DatabaseManager
 from backend.llm_provider import DualLLMProvider, LLMConfigurationError
@@ -84,6 +85,7 @@ def create_app(
         app.state.db_manager = db_manager
         app.state.mcp_client = mcp_client
         app.state.hospital_graph = hospital_graph
+        app.state.stream_manager = StreamSessionManager()
 
         try:
             yield

@@ -5,6 +5,14 @@ export interface DoctorRecord {
   issue_name?: string
 }
 
+export type GenerationStatus =
+  | 'IDLE'
+  | 'GENERATING'
+  | 'CANCELLING'
+  | 'STOPPED'
+  | 'COMPLETED'
+  | 'FAILED'
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
@@ -13,6 +21,8 @@ export interface ChatMessage {
   meta?: ChatResponse
   error?: string
   failedPrompt?: string
+  stopped?: boolean
+  streaming?: boolean
   confirmedAppointment?: Appointment
 }
 
@@ -44,6 +54,10 @@ export interface ChatResponse {
   booking_confirmed: boolean
   appointment_id: string | null
   fallback_triggered: boolean
+  workflow_stage?: string
+  response_type?: string
+  generation_status?: string
+  generation_id?: string | null
   agent_route: string
   llm_provider: string
   llm_model: string

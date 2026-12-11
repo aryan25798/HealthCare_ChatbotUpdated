@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.runnables import RunnableConfig
 
 from backend.agents.state import GeneralIssueDecision, HospitalAgentState
 from backend.llm_provider import DualLLMProvider
@@ -13,7 +15,7 @@ from backend.security import redact_pii
 
 _SYSTEM_PROMPT = (
     "You are Agent 2B, the General Primary-Care Router.\n"
-    "Extract the single concise medical symptom/issue phrase from the patient's message "
+    "Extract the single concise primary medical symptom/issue phrase from the patient's combined complaint "
     "to look up General Physicians (e.g., 'Fever', 'Headache', 'Common Cold', 'Cough', "
     "'Sore Throat', 'Body Ache', 'Seasonal Flu', 'Mild Gastritis / Acidity', 'Fatigue', "
     "'Allergic Rhinitis', or the exact symptom mentioned by the patient).\n"
@@ -22,23 +24,43 @@ _SYSTEM_PROMPT = (
 )
 
 
+def _build_clinical_query(state: HospitalAgentState) -> str:
+    chief = (state.get("chief_complaint") or "").strip()
+    user_input = (state.get("user_input") or "").strip()
+    ctx = state.get("clinical_context") or {}
+    parts = [p for p in (chief, user_input) if p]
+    if ctx:
+        ctx_str = ", ".join(f"{k}: {v}" for k, v in ctx.items() if v)
+        if ctx_str:
+            parts.append(f"Context: {ctx_str}")
+    return redact_pii(" | ".join(dict.fromkeys(parts)))
+
+
 async def agent2b_general_node(
     state: HospitalAgentState,
+    config: RunnableConfig | None = None,
     *,
     llm_provider: DualLLMProvider,
     mcp_client: MCPClientManager,
 ) -> dict[str, Any]:
     """Node 2B: Query MCP Server 2 for General Physicians; reroute on miss with hop_count + 1."""
-    user_input = redact_pii((state.get("user_input") or "").strip())
+    configurable = (config or {}).get("configurable") or {}
+    status_callback = configurable.get("status_callback")
+    cancel_event: asyncio.Event | None = configurable.get("cancel_event")
+
+    if cancel_event and cancel_event.is_set():
+        raise asyncio.CancelledError("Generation stopped prior to physician lookup.")
+
+    clinical_query = _build_clinical_query(state)
     hop_count = int(state.get("hop_count") or 0)
 
     telemetry_updates: dict[str, Any] = {}
     try:
         res = await llm_provider.ainvoke_structured(
             GeneralIssueDecision,
-            [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=user_input)],
+            [SystemMessage(content=_SYSTEM_PROMPT), HumanMessage(content=clinical_query)],
         )
-        issue_query = (res.value.issue_query or user_input).strip()
+        issue_query = (res.value.issue_query or clinical_query).strip()
         telemetry_updates = {
             "llm_provider": res.llm_provider,
             "llm_model": res.llm_model,
@@ -53,14 +75,20 @@ async def agent2b_general_node(
             "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
         }
     except Exception:
-        issue_query = user_input
+        issue_query = (state.get("chief_complaint") or state.get("user_input") or "").strip()
+
+    if cancel_event and cancel_event.is_set():
+        raise asyncio.CancelledError("Generation stopped prior to general physician lookup.")
+
+    if status_callback:
+        await status_callback("checking_physicians", "Checking available physicians...")
 
     try:
         mcp_result = await mcp_client.get_general_physicians(issue_query)
     except MCPServiceError:
         return {
             "hop_count": hop_count + 1,
-            "reroute_reason": "General physician MCP service unavailable",
+            "reroute_reason": "General physician service unavailable",
             "mcp_server_used": "mcp_general_excel_unavailable",
             "retrieved_doctors": [],
             "next_route": "agent1_orchestrator",
@@ -83,6 +111,8 @@ async def agent2b_general_node(
     return {
         "speciality_or_issue": mcp_result.get("issue_name") or issue_query,
         "care_type": "General",
+        "workflow_stage": "DOCTOR_DISCOVERY",
+        "response_type": "doctor_results",
         "mcp_server_used": "mcp_general_excel",
         "retrieved_doctors": doctors,
         "rejected_doctors": [],
