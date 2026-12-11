@@ -200,6 +200,23 @@ def _is_continuation(
             return (True, False)
 
     if _BOOKING_SIGNAL_RE.search(user_input):
+        # Never treat "schedule with specialist" / "book a cardiologist" as booking the currently shown GP list.
+        if (
+            state.get("care_type") == "General"
+            and re.search(
+                r"\b(specialist|neurologist|cardiologist|orthopedist|gastroenterologist)\b",
+                user_input,
+                re.I,
+            )
+        ) or (
+            state.get("care_type") == "Specialised"
+            and re.search(
+                r"\b(general\s+physician|general\s+medicine|family\s+doctor|\bgp\b)\b",
+                user_input,
+                re.I,
+            )
+        ):
+            return (False, False)
         return (True, False)
 
     return (False, False)
