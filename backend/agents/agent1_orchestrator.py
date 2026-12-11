@@ -12,7 +12,7 @@ from backend.agents.domain_guard import (
     build_out_of_scope_response,
     validate_domain,
 )
-from backend.agents.emergency_gate import build_emergency_state_update
+from backend.agents.emergency_gate import build_emergency_state_update, detect_emergency
 from backend.agents.state import ClinicalAssessment, HospitalAgentState
 from backend.config import get_settings
 from backend.llm_provider import DualLLMProvider
@@ -742,7 +742,20 @@ async def agent1_orchestrator_node(
         user_input=user_input,
     )
 
-    if policy_dec.disposition == "EMERGENCY":
+    is_pure_info_question = (
+        assessment.conversational_intent
+        in {
+            "ASK_CLARIFICATION",
+            "REQUEST_DOCTOR_EXPLANATION",
+            "GENERAL_HOSPITAL_QUESTION",
+        }
+        or (
+            assessment.next_workflow_action == "answer_question"
+            and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
+        )
+    ) and not llm_emerg_flag and not detect_emergency(user_input)
+
+    if policy_dec.disposition == "EMERGENCY" and not is_pure_info_question:
         emerg_update = build_emergency_state_update(
             policy_dec.emergency_category
             or assessment.emergency_reason
