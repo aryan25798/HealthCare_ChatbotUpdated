@@ -1556,10 +1556,17 @@ async def agent1_orchestrator_node(
             **telemetry,
         }
 
+    saw_primary_care_alias = any(
+        " ".join((s or "").lower().replace("_", " ").replace("-", " ").split())
+        in _PRIMARY_CARE_LABEL_SET
+        for s in (assessment.possible_specialties or [])
+    )
+
     # Case C: Primary Care pathway (ONLY when clinically appropriate and confidence is MEDIUM/HIGH)
     if not reroute_reason and (
         assessment.intent_category == "primary_care"
         or cleared_safety_proceed
+        or (saw_primary_care_alias and not supported_targets and not unsupported_targets)
         or (assessment.primary_care_appropriate and conf_band in {"HIGH", "MEDIUM"})
     ):
         if (
