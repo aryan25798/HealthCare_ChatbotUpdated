@@ -100,6 +100,16 @@ _REFUSES_FOLLOWUP_RE = re.compile(
     r"just\s+show\s+(?:me\s+)?(?:the\s+)?doctors?|no\s+more\s+questions|skip\s+to\s+doctors?)\b",
     re.I,
 )
+_SAFETY_CLEARANCE_REPLY_RE = re.compile(
+    r"^\s*(?:no|nope|nah|none|nothing|negative|not\s+at\s+all|all\s+clear|"
+    r"no\s+warning\s+signs?|none\s+of\s+(?:those|them|these)|"
+    r"nothing\s+(?:is\s+there|like\s+that|at\s+all)|no\s+symptoms?|i\s+don'?t\s+have\s+any)[.!?\s]*$",
+    re.I,
+)
+_SAFETY_CLEARANCE_PHRASE_RE = re.compile(
+    r"\b(no\s+warning\s+signs?|none\s+of\s+(?:those|them|these)|nothing\s+(?:is\s+there|like\s+that))\b",
+    re.I,
+)
 
 _SYMPTOM_GROUPS: dict[str, tuple[str, ...]] = {
     "cardiac": ("heart", "palpitation", "cardiac", "blood pressure", "hypertension", "chest discomfort", "skipping beats"),
@@ -124,8 +134,8 @@ RULES:
    - `REQUEST_GENERAL_PHYSICIAN` / `CARE_PATHWAY_PREFERENCE`: explicit request for GP / normal / family doctor or general medicine -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`.
    - Rejecting specialist without picking GP -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
    - `UNRELATED_QUERY`: vet/animal, coding, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
-3. EMERGENCY & SAFETY: Only set `emergency_escalation_required=True` for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever WITHOUT red flags -> set `additional_information_required=True`, `next_workflow_action='ask_followup'`. Qualitative severity (`mild`/`moderate`/`severe`) or `1-10` satisfies severity; NEVER re-ask for `1-10` if severity, duration, and red-flag denials are already given. Severe 9-10/10 pain or new vision changes -> `requires_urgent_safety_screening=True`.
-4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; acute mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False` so Care Desk can assist immediately if unsupported). Never diagnose."""
+3. EMERGENCY & SAFETY: Set `emergency_escalation_required=True` ONLY for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever -> `ask_followup`. Qualitative severity (`mild`/`moderate`/`severe`) or `1-10` suffices; never re-ask `1-10`. Severe 9-10/10 or new vision changes -> `requires_urgent_safety_screening=True`. After SAFETY_ASSESSMENT, "no"/"none"/"nothing" -> `safety_warning_signs_cleared=True`, `conversational_intent='ANSWER_TO_FOLLOW_UP'`, keep specialty/pathway.
+4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False`). Never diagnose."""
 
 
 def _symptom_group(text: str) -> str | None:
@@ -621,7 +631,17 @@ async def agent1_orchestrator_node(
         if assessment.patient_pathway_preference != "none"
         else prev_preference
     )
-    newly_cleared_safety = bool(assessment.safety_warning_signs_cleared)
+    deterministic_safety_clearance = (
+        prev_stage == "SAFETY_ASSESSMENT"
+        and not assessment.emergency_escalation_required
+        and (
+            bool(_SAFETY_CLEARANCE_REPLY_RE.match(user_input))
+            or bool(_SAFETY_CLEARANCE_PHRASE_RE.search(user_input))
+        )
+    )
+    newly_cleared_safety = bool(
+        assessment.safety_warning_signs_cleared or deterministic_safety_clearance
+    )
     reiterated_gp_after_safety = (
         prev_stage == "SAFETY_ASSESSMENT"
         and prev_preference == "general_physician"
@@ -722,13 +742,17 @@ async def agent1_orchestrator_node(
         "ASK_CLARIFICATION",
         "REQUEST_DOCTOR_EXPLANATION",
         "GENERAL_HOSPITAL_QUESTION",
-    } or assessment.next_workflow_action == "answer_question"
+    } or (
+        assessment.next_workflow_action == "answer_question"
+        and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
+    )
 
     if is_question_intent or (
         (
             assessment.intent_category == "hospital_info"
             or assessment.next_workflow_action == "hospital_info"
         )
+        and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
         and not _DIRECT_DOCTOR_REQ_RE.search(user_input)
         and assessment.patient_pathway_preference == "none"
     ):
@@ -742,6 +766,8 @@ async def agent1_orchestrator_node(
             "domain_allowed": True,
             "domain_category": "HOSPITAL_OPERATIONS",
             "conversational_intent": assessment.conversational_intent,
+            "safety_screened": safety_screened_now,
+            "patient_preference": pref_update,
             "intent": "Non-medical",
             "care_pathway": "direct_answer",
             "direct_question_topic": assessment.direct_question_to_answer or safe_user_input,
@@ -1089,6 +1115,27 @@ async def agent1_orchestrator_node(
         assessment.possible_specialties, supported_set
     )
 
+    cleared_safety_proceed = bool(
+        prev_stage == "SAFETY_ASSESSMENT"
+        and safety_screened_now
+        and not assessment.wants_human_staff
+    )
+    if cleared_safety_proceed and not supported_targets and not unsupported_targets and pref_update != "general_physician":
+        prev_targets = [s for s in (state.get("target_specialties") or []) if s in supported_set]
+        if prev_targets:
+            supported_targets = prev_targets
+        else:
+            grp_to_spec = {
+                "neuro": "Neurology",
+                "cardiac": "Cardiology",
+                "ortho": "Orthopedics",
+                "gastro": "Gastroenterology",
+            }
+            inferred_grp = _symptom_group(chief_complaint or prev_complaint or "")
+            inferred_spec = grp_to_spec.get(inferred_grp or "")
+            if inferred_spec and inferred_spec in supported_set:
+                supported_targets = [inferred_spec]
+
     conf = float(assessment.classification_confidence)
     if conf >= settings.confidence_high_threshold:
         conf_band = "HIGH"
@@ -1134,6 +1181,7 @@ async def agent1_orchestrator_node(
         not explicit_supported_direct
         and not only_unsupported_specialty
         and not already_sufficient_routine
+        and not cleared_safety_proceed
         and not reroute_reason
         and (
             assessment.additional_information_required
@@ -1433,6 +1481,7 @@ async def agent1_orchestrator_node(
     # Case C: Primary Care pathway (ONLY when clinically appropriate and confidence is MEDIUM/HIGH)
     if not reroute_reason and (
         assessment.intent_category == "primary_care"
+        or cleared_safety_proceed
         or (assessment.primary_care_appropriate and conf_band in {"HIGH", "MEDIUM"})
     ):
         if (

@@ -265,3 +265,25 @@ async def test_consistency_and_deterministic_policy_unit(test_app_context):
             ]
         )
     assert outcomes[0] == outcomes[1] == outcomes[2]
+
+
+@pytest.mark.asyncio
+async def test_safety_assessment_exits_cleanly_on_no_or_nothing(test_app_context):
+    """Exact live regression: 'suffering from headache' -> '10' -> 'no' must exit SAFETY_ASSESSMENT cleanly."""
+    client: AsyncClient = test_app_context["client"]
+    sid = "sess-safety-exit-no-1"
+
+    r1 = await client.post("/api/chat", json={"session_id": sid, "message": "suffering from headache"})
+    assert r1.status_code == 200
+
+    r2 = await client.post("/api/chat", json={"session_id": sid, "message": "10"})
+    assert r2.status_code == 200
+    assert r2.json()["workflow_stage"] == "SAFETY_ASSESSMENT"
+
+    r3 = await client.post("/api/chat", json={"session_id": sid, "message": "no"})
+    assert r3.status_code == 200
+    b3 = r3.json()
+    assert b3["workflow_stage"] != "SAFETY_ASSESSMENT"
+    assert b3["emergency_flag"] is False
+    assert b3["care_disposition"] == "URGENT_CLINICAL_ASSESSMENT"
+    assert len(b3["doctors"]) > 0
