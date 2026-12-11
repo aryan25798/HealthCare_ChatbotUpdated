@@ -26,17 +26,7 @@
       href="/aegis-bg-light-mobile.webp"
       media="(max-width: 767px)"
     />
-    <script>
-      (function () {
-        try {
-          if (localStorage.getItem('aegis_theme') === 'dark') {
-            document.documentElement.classList.add('dark');
-          } else {
-            document.documentElement.classList.remove('dark');
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="antialiased selection:bg-[#1B4D3E]/15 selection:text-[#1B4D3E] dark:selection:bg-[#5BA38B]/20 dark:selection:text-[#A3D5C3]">
     <div id="root"></div>

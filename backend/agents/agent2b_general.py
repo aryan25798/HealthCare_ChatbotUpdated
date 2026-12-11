@@ -112,9 +112,13 @@ async def agent2b_general_node(
     ):
         try:
             all_gp = await mcp_client.list_all_general_physicians(page=1, page_size=25)
-            doctors = all_gp.get("items") or []
-            if doctors:
+            raw_items = all_gp.get("items") or []
+            if raw_items:
                 matched_issue = "General Medicine"
+                doctors = [
+                    {**doc, "issue_name": "General Medicine"}
+                    for doc in raw_items
+                ]
         except MCPServiceError:
             doctors = []
 
@@ -132,6 +136,16 @@ async def agent2b_general_node(
             **telemetry_updates,
         }
 
+    is_febrile = any(
+        kw in f"{matched_issue} {clinical_query}".lower()
+        for kw in ("fever", "flu", "chill", "temperature")
+    )
+    first_step = (
+        "Record your symptom duration, temperature (if applicable), and any over-the-counter medicines already taken."
+        if is_febrile
+        else "Record your symptom duration, location, severity, and any over-the-counter medicines already taken."
+    )
+
     return {
         "speciality_or_issue": matched_issue,
         "care_type": "General",
@@ -146,7 +160,7 @@ async def agent2b_general_node(
         "retrieved_doctors": doctors,
         "rejected_doctors": [],
         "guidance_steps": [
-            "Record your symptom duration, temperature (if applicable), and any over-the-counter medicines already taken.",
+            first_step,
             "Bring a list of current daily medications and known drug or food allergies.",
             "Stay well hydrated and rest prior to your consultation; seek urgent care if symptoms rapidly worsen.",
         ],

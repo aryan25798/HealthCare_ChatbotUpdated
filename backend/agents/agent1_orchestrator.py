@@ -124,8 +124,8 @@ RULES:
    - `REQUEST_GENERAL_PHYSICIAN` / `CARE_PATHWAY_PREFERENCE`: explicit request for GP / normal / family doctor or general medicine -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`.
    - Rejecting specialist without picking GP -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
    - `UNRELATED_QUERY`: vet/animal, coding, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
-3. EMERGENCY & SAFETY: Only set `emergency_escalation_required=True` for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever WITHOUT red flags -> set `additional_information_required=True`, `next_workflow_action='ask_followup'`. Severe 9-10/10 pain or new vision changes -> `requires_urgent_safety_screening=True`.
-4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; acute mild uncomplicated -> `primary_care`. Never diagnose."""
+3. EMERGENCY & SAFETY: Only set `emergency_escalation_required=True` for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever WITHOUT red flags -> set `additional_information_required=True`, `next_workflow_action='ask_followup'`. Qualitative severity (`mild`/`moderate`/`severe`) or `1-10` satisfies severity; NEVER re-ask for `1-10` if severity, duration, and red-flag denials are already given. Severe 9-10/10 pain or new vision changes -> `requires_urgent_safety_screening=True`.
+4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; acute mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False` so Care Desk can assist immediately if unsupported). Never diagnose."""
 
 
 def _symptom_group(text: str) -> str | None:
@@ -1108,13 +1108,32 @@ async def agent1_orchestrator_node(
         refuses_followup = False
 
     # Note: If patient directly requests a doctor/specialty that is supported (e.g., "I need a cardiologist"),
+    # or if the complaint clearly maps ONLY to an unsupported specialty (e.g., Dermatology),
     # do not stall unnecessarily with intake questions.
     explicit_supported_direct = direct_req and (
         bool(supported_targets) or bool(unsupported_targets) or bool(assessment.primary_care_issue)
     )
+    only_unsupported_specialty = bool(unsupported_targets) and not supported_targets
+
+    # Suppress redundant follow-up when policy already cleared ROUTINE_CARE and severity + duration are present.
+    has_sev_and_dur = bool(merged_profile.get("reported_severity")) and bool(
+        merged_profile.get("reported_duration")
+    )
+    redundant_sev_question = bool(assessment.follow_up_questions) and all(
+        re.search(r"scale\s+of\s+1|1[-–]10|how\s+severe|severity|when\s+did", q, re.I)
+        for q in assessment.follow_up_questions
+    )
+    already_sufficient_routine = (
+        policy_dec.disposition == "ROUTINE_CARE"
+        and has_sev_and_dur
+        and (bool(assessment.primary_care_appropriate) or bool(supported_targets))
+        and (not assessment.follow_up_questions or redundant_sev_question)
+    )
 
     need_more_info = (
         not explicit_supported_direct
+        and not only_unsupported_specialty
+        and not already_sufficient_routine
         and not reroute_reason
         and (
             assessment.additional_information_required
