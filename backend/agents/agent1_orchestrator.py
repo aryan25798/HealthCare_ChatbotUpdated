@@ -103,6 +103,10 @@ _REFUSES_FOLLOWUP_RE = re.compile(
     r"just\s+show\s+(?:me\s+)?(?:the\s+)?doctors?|no\s+more\s+questions|skip\s+to\s+doctors?)\b",
     re.I,
 )
+_EXPLICIT_GP_PREF_RE = re.compile(
+    r"\b(general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|primary\s+care|\bgp\b)\b",
+    re.I,
+)
 _SAFETY_CLEARANCE_REPLY_RE = re.compile(
     r"^\s*(?:no|nope|nah|none|nothing|negative|not\s+at\s+all|all\s+clear|"
     r"no\s+warning\s+signs?|none\s+of\s+(?:those|them|these)|"
@@ -672,11 +676,10 @@ async def agent1_orchestrator_node(
         }
 
     # 8. Deterministic Clinical Safety Policy Engine Validation (prevents BOTH over-escalation & under-escalation)
-    pref_update = (
-        assessment.patient_pathway_preference
-        if assessment.patient_pathway_preference != "none"
-        else prev_preference
-    )
+    raw_llm_pref = assessment.patient_pathway_preference
+    if raw_llm_pref == "general_physician" and not _EXPLICIT_GP_PREF_RE.search(user_input):
+        raw_llm_pref = "none"
+    pref_update = raw_llm_pref if raw_llm_pref != "none" else prev_preference
     deterministic_safety_clearance = (
         prev_stage == "SAFETY_ASSESSMENT"
         and not assessment.emergency_escalation_required
