@@ -49,6 +49,32 @@ _CANCEL_BOOKING_FIND_RE = re.compile(
     r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
     re.I,
 )
+_FLEXIBLE_TIME_RE = re.compile(
+    r"\b(whatever\s+(?:you|u)\s+(?:like|liked|prefer|want|pick|choose)|any\s+(?:available\s+)?(?:time|slot)|"
+    r"earliest\s+(?:available\s+)?(?:time|slot)?|first\s+available|up\s+to\s+(?:you|u)|(?:you|u)\s+(?:pick|choose|decide))\b",
+    re.I,
+)
+_NULL_SENTINELS = {
+    "null",
+    "none",
+    "n/a",
+    "na",
+    "nil",
+    "unknown",
+    "unspecified",
+    "not provided",
+    "not specified",
+}
+
+
+def _clean_opt_str(val: str | None) -> str | None:
+    """Strip placeholder/sentinel strings such as 'null' or 'none' emitted by LLMs."""
+    if not val:
+        return None
+    cleaned = " ".join(str(val).split())
+    if not cleaned or cleaned.lower() in _NULL_SENTINELS:
+        return None
+    return cleaned
 def _doctor_id_of(doc: dict[str, Any] | None) -> str | int | None:
     if not doc:
         return None
@@ -948,6 +974,12 @@ async def agent3_coordinator_node(
         suggested_q = state.get("followup_question") or (
             follow_ups[0] if follow_ups else None
         )
+        if suggested_q and re.search(
+            r"\b(full\s+name|your\s+name|phone\s+number|email\s+address|contact\s+number)\b",
+            suggested_q,
+            re.I,
+        ):
+            suggested_q = None
         denied_list = list(clinical_profile.get("denied_symptoms") or [])
         denied_note = (
             f"Patient explicitly DENIED these symptoms (DO NOT assume present and DO NOT ask again): {', '.join(denied_list)}\n"
@@ -960,10 +992,25 @@ async def agent3_coordinator_node(
             if asks_for_diagnosis
             else ""
         )
+        asks_relief = bool(
+            re.search(
+                r"\b(immediate\s+(?:pain\s+)?relief|pain\s+relief|steps?\s+can\s+i\s+take|"
+                r"what\s+can\s+i\s+do|home\s+(?:care|remed)|ease\s+the|feel\s+better)\b",
+                user_input,
+                re.I,
+            )
+        )
+        relief_note = (
+            "The patient asked for immediate comfort/relief steps: BEFORE your follow-up question, provide 2–3 brief, safe, "
+            "non-medication self-care measures (e.g., rest in a quiet dim room, stay hydrated, cool compress on forehead, avoid screens) "
+            "while noting you cannot prescribe medicine or diagnose.\n"
+            if asks_relief
+            else ""
+        )
         q_hint = (
-            f"Recommended targeted question to ask: {suggested_q}\n"
+            f"Recommended targeted CLINICAL question to ask (ONLY about symptoms/onset/duration/severity, NEVER ask for name/phone/email): {suggested_q}\n"
             if suggested_q
-            else "Ask ONE clear, context-relevant question about missing onset/duration, severity, frequency, or associated symptoms.\n"
+            else "Ask ONE clear, context-relevant CLINICAL question about missing onset/duration, severity, frequency, or associated symptoms (NEVER ask for full name, phone, or email here).\n"
         )
         followup_prompt = [
             SystemMessage(
@@ -973,11 +1020,12 @@ async def agent3_coordinator_node(
                     f"Details already collected (DO NOT ask for these again): {known_summary}\n"
                     f"{denied_note}"
                     f"{diag_note}"
+                    f"{relief_note}"
                     f"{q_hint}"
                     "Respond naturally in 2 concise parts:\n"
-                    "1. Briefly acknowledge the patient's complaint with empathy (1 sentence).\n"
-                    "2. Ask that single clear follow-up question targeting only missing information.\n"
-                    "STRICT RULES: Never list or recommend doctors yet, never diagnose any disease, never prescribe."
+                    "1. Briefly acknowledge the patient's complaint with empathy (plus safe comfort tips if requested).\n"
+                    "2. Ask that single clear clinical follow-up question targeting only missing symptom information.\n"
+                    "STRICT RULES: Never list doctors yet, never ask for name/phone/email/age/gender during symptom triage, never diagnose any disease, never prescribe."
                 )
             ),
             HumanMessage(content=redact_pii(user_input)),
@@ -1085,16 +1133,24 @@ async def agent3_coordinator_node(
                     ),
                     "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
                 }
+                clean_llm_sel = _clean_opt_str(llm_ext.selected_doctor)
+                clean_llm_name = _clean_opt_str(llm_ext.full_name)
+                clean_llm_gender = _clean_opt_str(llm_ext.gender)
+                clean_llm_phone = _clean_opt_str(llm_ext.phone)
+                clean_llm_email = _clean_opt_str(llm_ext.email)
+                clean_llm_date_raw = _clean_opt_str(llm_ext.appointment_date)
+                clean_llm_time_raw = _clean_opt_str(llm_ext.appointment_time)
+                clean_llm_bg = _clean_opt_str(llm_ext.blood_group)
+                clean_llm_ec = _clean_opt_str(llm_ext.emergency_contact)
+
                 llm_date = (
-                    parse_relative_or_natural_date(llm_ext.appointment_date)
-                    or llm_ext.appointment_date
-                    if llm_ext.appointment_date
+                    parse_relative_or_natural_date(clean_llm_date_raw) or clean_llm_date_raw
+                    if clean_llm_date_raw
                     else None
                 )
                 llm_time = (
-                    _parse_natural_time(llm_ext.appointment_time)
-                    or llm_ext.appointment_time
-                    if llm_ext.appointment_time
+                    _parse_natural_time(clean_llm_time_raw) or clean_llm_time_raw
+                    if clean_llm_time_raw
                     else None
                 )
                 # LLM extraction takes precedence over regex on natural-language / multi-field messages
@@ -1103,19 +1159,19 @@ async def agent3_coordinator_node(
                     wants_best_doctor=llm_ext.wants_best_doctor or extracted.wants_best_doctor,
                     wants_cancel_booking=llm_ext.wants_cancel_booking or extracted.wants_cancel_booking,
                     rejected_doctor_names=llm_ext.rejected_doctor_names or extracted.rejected_doctor_names,
-                    selected_doctor=llm_ext.selected_doctor or extracted.selected_doctor,
-                    full_name=llm_ext.full_name or extracted.full_name,
+                    selected_doctor=clean_llm_sel or extracted.selected_doctor,
+                    full_name=clean_llm_name or extracted.full_name,
                     age=llm_ext.age if llm_ext.age is not None else extracted.age,
-                    gender=llm_ext.gender or extracted.gender,
-                    phone=llm_ext.phone or extracted.phone,
-                    email=llm_ext.email or extracted.email,
+                    gender=clean_llm_gender or extracted.gender,
+                    phone=clean_llm_phone or extracted.phone,
+                    email=clean_llm_email or extracted.email,
                     appointment_date=llm_date or extracted.appointment_date,
                     appointment_time=llm_time or extracted.appointment_time,
-                    blood_group=llm_ext.blood_group or extracted.blood_group,
-                    emergency_contact=llm_ext.emergency_contact or extracted.emergency_contact,
+                    blood_group=clean_llm_bg or extracted.blood_group,
+                    emergency_contact=clean_llm_ec or extracted.emergency_contact,
                     confirm_booking=llm_ext.confirm_booking or extracted.confirm_booking,
                 )
-                if regex_err and llm_ext.full_name:
+                if regex_err and clean_llm_name:
                     regex_err = None
             except Exception:
                 pass
@@ -1313,6 +1369,37 @@ async def agent3_coordinator_node(
             intake["blood_group"] = extracted.blood_group
         if extracted.emergency_contact:
             intake["emergency_contact"] = extracted.emergency_contact
+
+        # Auto-pick earliest verified clinic slot when user says "whatever you like" / "any slot"
+        if (
+            not intake.get("appointment_time")
+            and _FLEXIBLE_TIME_RE.search(user_input)
+            and selected_doctor
+            and intake.get("appointment_date")
+        ):
+            try:
+                async with db_manager.session_factory() as session:
+                    slots = await crud.get_available_slots(
+                        session, selected_doctor, intake["appointment_date"]
+                    )
+                open_slots = [s["time"] for s in slots if s.get("available")]
+                if open_slots:
+                    intake["appointment_time"] = open_slots[0]
+                    saved_now.append("appointment_time")
+            except ValueError:
+                pass
+
+        # Backfill previously volunteered demographics (name/age/gender) so patients are never asked to repeat
+        if not intake.get("full_name") or intake.get("age") is None or not intake.get("gender"):
+            for hist_msg in reversed(state.get("messages") or []):
+                if isinstance(hist_msg, HumanMessage):
+                    hist_ext = _regex_fallback_intake(str(hist_msg.content or ""), [])
+                    if not intake.get("full_name") and hist_ext.full_name:
+                        intake["full_name"] = hist_ext.full_name
+                    if intake.get("age") is None and hist_ext.age is not None and 0 <= int(hist_ext.age) <= 120:
+                        intake["age"] = int(hist_ext.age)
+                    if not intake.get("gender") and hist_ext.gender:
+                        intake["gender"] = hist_ext.gender
 
         # Determine single ordered next pending field & human-friendly question
         next_field: str | None = None

@@ -216,3 +216,70 @@ async def test_ordinal_doctor_selection_and_patient_phone_correction(test_app_co
     p_items = r_pat.json()["items"]
     assert len(p_items) == 1
     assert p_items[0]["phone"] == "+919876543210"
+
+
+@pytest.mark.asyncio
+async def test_flexible_slot_preference_null_sentinel_and_prior_demographics(test_app_context):
+    """Verify 'null' sentinels don't emit invalid-slot errors, 'whatever u liked' picks earliest slot, and prior age/gender carries over."""
+    from unittest.mock import patch
+
+    from backend.agents.state import IntakeExtraction
+    from backend.llm_provider import LLMCallResult
+
+    client: AsyncClient = test_app_context["client"]
+    provider = test_app_context["llm_provider"]
+    tomorrow = (_hospital_today() + timedelta(days=1)).isoformat()
+
+    # Volunteer age & gender before doctor discovery in the SAME session
+    r_init = await client.post("/api/chat", json={"message": "I am suffering from headache from today morning"})
+    sid = r_init.json()["session_id"]
+    await client.post(
+        "/api/chat",
+        json={"session_id": sid, "message": "age is 23 and my gender is male mild severity no other symptoms"},
+    )
+    await client.post(
+        "/api/chat",
+        json={"session_id": sid, "message": "Show available Headache doctors in General Medicine"},
+    )
+
+    await client.post("/api/chat", json={"session_id": sid, "message": "schedule appointment with first one"})
+
+    # Simulate real LLM returning literal "null" for appointment_time alongside "whatever u liked"
+    orig_struct = provider.ainvoke_structured
+
+    async def _mock_null_time(schema, messages):
+        if schema is IntakeExtraction:
+            return LLMCallResult(
+                value=IntakeExtraction(
+                    full_name="Aryan",
+                    age=None,
+                    gender=None,
+                    phone="9876543210",
+                    email="aryan@gmail.com",
+                    appointment_date=tomorrow,
+                    appointment_time="null",
+                ),
+                llm_provider="openai",
+                llm_model="gpt-4o-mini",
+                prompt_tokens=120,
+                completion_tokens=25,
+                total_tokens=145,
+                estimated_cost_usd=0.0,
+                latency_ms=10,
+            )
+        return await orig_struct(schema, messages)
+
+    with patch.object(provider, "ainvoke_structured", side_effect=_mock_null_time):
+        r_book = await client.post(
+            "/api/chat",
+            json={
+                "session_id": sid,
+                "message": "Aryan\n9876543210\naryan@gmail.com\npreferred date is tomorrow or a day after tomorrow and time slot whatever u liked",
+            },
+        )
+    assert r_book.status_code == 200
+    body = r_book.json()
+    assert "'null' is not a valid clinic slot" not in body["reply"]
+    assert body["booking_confirmed"] is True
+    assert tomorrow in body["reply"]
+    assert "09:00" in body["reply"]
