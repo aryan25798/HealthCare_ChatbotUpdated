@@ -79,6 +79,10 @@ _BEST_DOCTOR_RE = re.compile(
     r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
     re.I,
 )
+_ORDINAL_DOCTOR_RE = re.compile(
+    r"\b(?:the\s+)?(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)\s+(?:one|doctor|physician|specialist|option)\b",
+    re.I,
+)
 _CANCEL_BOOKING_RE = re.compile(
     r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
     re.I,
@@ -217,7 +221,7 @@ def _is_continuation(
     if re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", user_input, re.I):
         return (False, False)
 
-    if _BEST_DOCTOR_RE.search(user_input) or _CANCEL_BOOKING_RE.search(user_input):
+    if _BEST_DOCTOR_RE.search(user_input) or _ORDINAL_DOCTOR_RE.search(user_input) or _CANCEL_BOOKING_RE.search(user_input):
         return (True, False)
 
     if has_active_booking:

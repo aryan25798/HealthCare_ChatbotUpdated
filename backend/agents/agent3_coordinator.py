@@ -129,6 +129,29 @@ def sanitize_patient_output(text: str, *, booking_confirmed: bool = False) -> st
     return validate_healthcare_response(text, booking_confirmed=booking_confirmed)
 
 
+_ORDINAL_INDEX_MAP: list[tuple[re.Pattern[str], int]] = [
+    (re.compile(r"\b(?:the\s+)?(?:first|1st)\s+(?:one|doctor|physician|specialist|option)\b", re.I), 0),
+    (re.compile(r"\b(?:the\s+)?(?:second|2nd)\s+(?:one|doctor|physician|specialist|option)\b", re.I), 1),
+    (re.compile(r"\b(?:the\s+)?(?:third|3rd)\s+(?:one|doctor|physician|specialist|option)\b", re.I), 2),
+    (re.compile(r"\b(?:the\s+)?(?:fourth|4th)\s+(?:one|doctor|physician|specialist|option)\b", re.I), 3),
+    (re.compile(r"\b(?:the\s+)?(?:fifth|5th)\s+(?:one|doctor|physician|specialist|option)\b", re.I), 4),
+    (re.compile(r"\b(?:the\s+)?last\s+(?:one|doctor|physician|specialist|option)\b", re.I), -1),
+]
+
+
+def _resolve_ordinal_doctor(text: str, doctors: list[dict[str, Any]]) -> str | None:
+    """Resolve ordinal references ('the second one', '3rd doctor') against an ordered doctor roster."""
+    if not text or not doctors:
+        return None
+    for pat, idx in _ORDINAL_INDEX_MAP:
+        if pat.search(text):
+            if idx == -1:
+                return doctors[-1].get("doctor_name")
+            if 0 <= idx < len(doctors):
+                return doctors[idx].get("doctor_name")
+    return None
+
+
 def _match_doctor_in_roster(
     candidate: str | None, doctors: list[dict[str, Any]]
 ) -> str | None:
@@ -215,6 +238,8 @@ def _regex_fallback_intake(
                 rejected.append(dname)
             else:
                 selected = dname
+    if selected is None and not wants_switch and not wants_best:
+        selected = _resolve_ordinal_doctor(text, retrieved_doctors)
 
     return IntakeExtraction(
         wants_doctor_switch=wants_switch,
@@ -683,6 +708,12 @@ async def agent3_coordinator_node(
             db_manager=db_manager,
             trace_sink=trace_sink,
             kb_sink=kb_sink,
+            session_context={
+                "session_id": state.get("session_id"),
+                "appointment_id": state.get("appointment_id"),
+                "patient_email": intake.get("email"),
+                "patient_phone": intake.get("phone"),
+            },
         )
         scoped_tools = [
             t
@@ -718,6 +749,7 @@ async def agent3_coordinator_node(
                 system_prompt=tool_sys,
                 user_messages=[HumanMessage(content=redact_pii(user_input))],
                 max_tool_rounds=2,
+                trace_sink=trace_sink,
             )
             has_verified_appt = bool(
                 state.get("booking_confirmed")
@@ -826,6 +858,12 @@ async def agent3_coordinator_node(
                 db_manager=db_manager,
                 trace_sink=trace_sink_2,
                 kb_sink=kb_sink_2,
+                session_context={
+                    "session_id": state.get("session_id"),
+                    "appointment_id": state.get("appointment_id"),
+                    "patient_email": intake.get("email"),
+                    "patient_phone": intake.get("phone"),
+                },
             )
             scoped_tools_2 = [
                 t
@@ -856,6 +894,7 @@ async def agent3_coordinator_node(
                     system_prompt=tool_sys_2,
                     user_messages=[HumanMessage(content=redact_pii(user_input))],
                     max_tool_rounds=2,
+                    trace_sink=trace_sink_2,
                 )
                 has_verified_appt_2 = bool(
                     state.get("booking_confirmed")
@@ -988,7 +1027,10 @@ async def agent3_coordinator_node(
         or bool(pending_field)
     )
     if is_continuation and retrieved_doctors:
-        extracted = _regex_fallback_intake(user_input, retrieved_doctors)
+        active_roster = [
+            d for d in retrieved_doctors if d.get("doctor_name") not in rejected_doctors
+        ] or retrieved_doctors
+        extracted = _regex_fallback_intake(user_input, active_roster)
         extracted, ext_fields_regex, regex_err = _apply_pending_field_extraction(
             user_input, pending_field, extracted
         )
@@ -1008,18 +1050,21 @@ async def agent3_coordinator_node(
         if need_llm_intake:
             try:
                 today_iso = crud._hospital_today().isoformat()
+                numbered_docs = ", ".join(
+                    f"[{idx + 1}] {d['doctor_name']}" for idx, d in enumerate(active_roster[:25])
+                )
                 struct_prompt = [
                     SystemMessage(
                         content=(
                             "Extract any doctor switch request, best-doctor request, cancel-booking request, "
-                            "rejected doctor names, selected doctor name (must match one of the provided doctors), "
+                            "rejected doctor names, selected doctor name (resolve ordinals like 'the second one' using the numbered list and match exact doctor name), "
                             "and ALL patient intake details mentioned anywhere in the message: "
                             "full_name (only the person's name, never trailing words like 'and my'), "
                             "age (integer 0-120), gender (Male/Female/Other), phone (exact digits/string as given, even if short), "
                             f"email, appointment_date (YYYY-MM-DD resolved from today={today_iso}, e.g. 'tomorrow' or '3 days later'), "
                             "appointment_time (HH:MM 24h format, e.g. 'tim 10 am' -> '10:00'), confirm_booking. "
                             f"Pending question field: {pending_field or 'none'}. "
-                            f"Available doctors: {', '.join(d['doctor_name'] for d in retrieved_doctors[:25])}"
+                            f"Available doctors: {numbered_docs}"
                         )
                     ),
                     HumanMessage(content=user_input),
@@ -1300,14 +1345,26 @@ async def agent3_coordinator_node(
         missing: list[str] = []
         if not intake.get("full_name"):
             missing.append("Full Name")
-        if intake.get("age") is None or not intake.get("gender"):
+        if intake.get("age") is None and not intake.get("gender"):
             missing.append("Age & Gender")
-        if not intake.get("phone") or not intake.get("email"):
+        elif intake.get("age") is None:
+            missing.append("Age")
+        elif not intake.get("gender"):
+            missing.append("Gender")
+        if not intake.get("phone") and not intake.get("email"):
             missing.append("Phone Number & Email")
+        elif not intake.get("phone"):
+            missing.append("Phone Number")
+        elif not intake.get("email"):
+            missing.append("Email")
         if not selected_doctor:
             missing.append("Preferred Doctor (choose from the displayed roster)")
-        if not intake.get("appointment_date") or not intake.get("appointment_time"):
+        if not intake.get("appointment_date") and not intake.get("appointment_time"):
             missing.append("Preferred Date (YYYY-MM-DD) & Time Slot (HH:MM)")
+        elif not intake.get("appointment_date"):
+            missing.append("Preferred Date (YYYY-MM-DD)")
+        elif not intake.get("appointment_time"):
+            missing.append("Preferred Time Slot (HH:MM)")
 
         if missing:
             slot_hint = ""

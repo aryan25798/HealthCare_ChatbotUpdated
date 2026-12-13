@@ -272,7 +272,19 @@ class ScriptedChatModel:
 
             if any(
                 k in low
-                for k in ("visiting hours", "location", "located", "address", "phone", "general physician", "gp", "policy", "prepare")
+                for k in (
+                    "visiting hours",
+                    "location",
+                    "located",
+                    "address",
+                    "phone",
+                    "general physician",
+                    "gp",
+                    "policy",
+                    "prepare",
+                    "bring",
+                    "preparation",
+                )
             ) and "retrieve_hospital_knowledge" in tool_names:
                 cat = "visiting_hours_contact" if any(k in low for k in ("visiting", "location", "located", "address", "phone")) else None
                 return AIMessage(
@@ -570,6 +582,9 @@ class ScriptedChatModel:
                 "departments",
                 "services available",
                 "what services",
+                "what should i bring",
+                "bring for my appointment",
+                "preparation",
             )
         ) or re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", latest, re.I):
             return ClinicalAssessment(

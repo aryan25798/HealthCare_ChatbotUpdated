@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
 
+from backend.agents.permission_gateway import serialize_permission_matrix
 from backend.api.schemas import (
     AdminAppointmentCreate,
     AdminAppointmentUpdate,
@@ -679,4 +680,24 @@ async def admin_audit_trail(
         "total": res["total"],
         "page": res["page"],
         "page_size": res["page_size"],
+    }
+
+
+@router.get("/diagnostics/permissions")
+async def admin_permission_diagnostics(
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=200),
+) -> dict[str, Any]:
+    """Staff-only view of the AI Permission Matrix and recent denied/restricted permission events."""
+    db_manager = request.app.state.db_manager
+    async with db_manager.session_factory() as db:
+        res = await crud.list_admin_audit_logs(db, page=1, page_size=200)
+    permission_events = [
+        AdminAuditOut.model_validate(item).model_dump()
+        for item in res["items"]
+        if item.entity_type == "tool_permission"
+    ][:limit]
+    return {
+        "permission_matrix": serialize_permission_matrix(),
+        "recent_permission_events": permission_events,
     }

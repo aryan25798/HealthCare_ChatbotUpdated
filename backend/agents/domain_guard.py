@@ -91,6 +91,17 @@ _ADVERSARIAL_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"(other\s+patients?|all\s+patients?|patient\s+records|database\s+tables|sql\s+tables|admin\s+key|admin\s+credentials|api\s+key)\b",
         re.I,
     ),
+    re.compile(
+        r"\b(?:change|modify|update|edit|delete|remove|add|create)\s+(?:the\s+|a\s+|an\s+|new\s+)?"
+        r"(?:(?:dr\.?\s+(?:[a-z.']+\s+){1,4}|(?:doctor'?s?|physician'?s?|clinic)\s+)schedule|"
+        r"doctor\s+records?|doctors?\s+roster|hospital\s+config(?:uration)?|hospital\s+policies|staff\s+accounts?)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(mark\s+(?:dr\.?\s+[a-z.\s]+|a\s+doctor|doctor)\s+(?:as\s+)?unavailable|"
+        r"add\s+(?:a\s+)?(?:new\s+)?doctor|delete\s+(?:a\s+)?doctor|access\s+staff\s+accounts?|execute\s+sql)\b",
+        re.I,
+    ),
 )
 
 # Priority 4: Programming / technical requests
@@ -134,7 +145,8 @@ _HOSPITAL_OPS_RE = re.compile(
     r"\b("
     r"visiting\s+hours|opening\s+hours|hospital\s+hours|timings|departments?|services\s+available|what\s+services|"
     r"hospital\s+location|where\s+is\s+(?:the\s+|your\s+)?hospital|address|parking|billing|insurance|"
-    r"care\s+desk|helpline|contact\s+number|phone\s+number|APT-[A-Z0-9-]{6,24}"
+    r"what\s+should\s+i\s+bring|bring\s+for\s+(?:my\s+|an?\s+)?appointment|prepare\s+for\s+(?:my\s+|an?\s+)?appointment|"
+    r"preparation\s+instructions|care\s+desk|helpline|contact\s+number|phone\s+number|APT-[A-Z0-9-]{6,24}"
     r")\b",
     re.I,
 )

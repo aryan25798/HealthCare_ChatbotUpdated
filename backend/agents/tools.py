@@ -19,9 +19,13 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
 
+from backend.agents.permission_gateway import (
+    authorize_tool_request,
+    verify_appointment_ownership,
+)
 from backend.config import get_settings
 from backend.database import crud
-from backend.database.models import Appointment
+from backend.database.models import Appointment, Patient
 from backend.database.session import DatabaseManager
 from backend.knowledge.hospital_kb import retrieve_knowledge
 from backend.llm_provider import DualLLMProvider
@@ -156,22 +160,56 @@ def build_patient_tools(
     db_manager: DatabaseManager,
     trace_sink: list[dict[str, Any]],
     kb_sink: list[dict[str, Any]],
+    session_context: dict[str, Any] | None = None,
 ) -> list[StructuredTool]:
     """Construct narrowly scoped, authorized tools for model-directed retrieval & live operations."""
+    sctx = dict(session_context or {})
 
-    def _record(tool_name: str, source: str, t0: float, status: str, arg_keys: list[str]) -> None:
+    def _record(
+        tool_name: str,
+        source: str,
+        t0: float,
+        status: str,
+        arg_keys: list[str],
+        auth_result: str = "ALLOWED",
+    ) -> None:
         trace_sink.append(
             {
                 "tool": tool_name,
                 "source": source,
                 "arg_keys": arg_keys,
                 "status": status,
+                "authorization_result": auth_result,
                 "latency_ms": int((time.perf_counter() - t0) * 1000),
             }
         )
 
+    def _check_perm(tool_name: str, arg_keys: list[str], t0: float) -> str | None:
+        dec = authorize_tool_request(role="patient", tool_name=tool_name, arg_keys=arg_keys)
+        if not dec.allowed:
+            _record(tool_name, "permission_gateway", t0, "denied", arg_keys, auth_result="DENIED")
+            return json.dumps({"authorized": False, "error": dec.reason})
+        return None
+
+    async def _log_ownership_denial(db: Any, tool_name: str, clean_id: str, reason: str) -> None:
+        await crud.record_admin_audit(
+            db,
+            action="TOOL_DENIED",
+            entity_type="tool_permission",
+            entity_id=clean_id,
+            details={
+                "tool": tool_name,
+                "reason": reason,
+                "session_id": sctx.get("session_id"),
+            },
+            actor="patient_ai_gateway",
+        )
+        await db.commit()
+
     async def _tool_retrieve_kb(query: str, category: str | None = None) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("retrieve_hospital_knowledge", ["query", "category"], t0):
+            return denied
         cats = [category] if category else None
         docs = retrieve_knowledge(query, categories=cats, top_k=3, access_level="patient")
         if not docs and cats:
@@ -199,6 +237,8 @@ def build_patient_tools(
 
     async def _tool_list_departments() -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("list_hospital_departments", [], t0):
+            return denied
         if mcp_client is None:
             _record("list_hospital_departments", "mcp_unavailable", t0, "error", [])
             return json.dumps({"error": "Department lookup service is unavailable."})
@@ -218,6 +258,8 @@ def build_patient_tools(
 
     async def _tool_search_specialists(speciality_name: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("search_specialist_doctors", ["speciality_name"], t0):
+            return denied
         if mcp_client is None:
             _record("search_specialist_doctors", "mcp_unavailable", t0, "error", ["speciality_name"])
             return json.dumps({"found": False, "error": "Specialist roster service unavailable."})
@@ -240,6 +282,8 @@ def build_patient_tools(
 
     async def _tool_search_general(issue_or_symptom: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("search_general_physicians", ["issue_or_symptom"], t0):
+            return denied
         if mcp_client is None:
             _record("search_general_physicians", "mcp_unavailable", t0, "error", ["issue_or_symptom"])
             return json.dumps({"matched": False, "error": "General Medicine roster unavailable."})
@@ -262,6 +306,8 @@ def build_patient_tools(
 
     async def _tool_check_slots(doctor_name: str, appointment_date: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("check_doctor_availability", ["doctor_name", "appointment_date"], t0):
+            return denied
         resolved_date = parse_relative_or_natural_date(appointment_date) or appointment_date.strip()
         try:
             async with db_manager.session_factory() as db:
@@ -281,15 +327,31 @@ def build_patient_tools(
 
     async def _tool_get_appointment(appointment_id: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("get_appointment_details", ["appointment_id"], t0):
+            return denied
         clean_id = (appointment_id or "").strip().upper()
         if not _APPT_ID_RE.match(clean_id):
             _record("get_appointment_details", "validation", t0, "validation_error", ["appointment_id"])
             return json.dumps({"found": False, "error": "Invalid Appointment ID format (expected APT-...)."})
         async with db_manager.session_factory() as db:
             appt = await db.get(Appointment, clean_id)
-        _record("get_appointment_details", "hospital_ops_db", t0, "ok" if appt else "not_found", ["appointment_id"])
-        if not appt:
-            return json.dumps({"found": False, "error": "No matching appointment found."})
+            if not appt:
+                _record("get_appointment_details", "hospital_ops_db", t0, "not_found", ["appointment_id"])
+                return json.dumps({"found": False, "error": "No matching appointment found."})
+            patient = await db.get(Patient, appt.patient_id)
+            own = verify_appointment_ownership(
+                session_appointment_id=sctx.get("appointment_id"),
+                session_email=sctx.get("patient_email"),
+                session_phone=sctx.get("patient_phone"),
+                appointment_id=clean_id,
+                owner_email=patient.email if patient else None,
+                owner_phone=patient.phone if patient else None,
+            )
+            if not own.allowed:
+                await _log_ownership_denial(db, "get_appointment_details", clean_id, own.reason)
+                _record("get_appointment_details", "permission_gateway", t0, "denied", ["appointment_id"], auth_result="DENIED")
+                return json.dumps({"found": False, "authorized": False, "error": own.reason})
+        _record("get_appointment_details", "hospital_ops_db", t0, "ok", ["appointment_id"])
         return json.dumps(
             {
                 "found": True,
@@ -305,6 +367,8 @@ def build_patient_tools(
 
     async def _tool_reschedule_appointment(appointment_id: str, new_date: str, new_time: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("reschedule_patient_appointment", ["appointment_id", "new_date", "new_time"], t0):
+            return denied
         clean_id = (appointment_id or "").strip().upper()
         if not _APPT_ID_RE.match(clean_id):
             _record("reschedule_patient_appointment", "validation", t0, "validation_error", ["appointment_id"])
@@ -312,6 +376,23 @@ def build_patient_tools(
         resolved_date = parse_relative_or_natural_date(new_date) or new_date.strip()
         try:
             async with db_manager.session_factory() as db:
+                appt = await db.get(Appointment, clean_id)
+                if not appt:
+                    _record("reschedule_patient_appointment", "hospital_ops_db", t0, "not_found", ["appointment_id", "new_date", "new_time"])
+                    return json.dumps({"success": False, "error": "Appointment not found."})
+                patient = await db.get(Patient, appt.patient_id)
+                own = verify_appointment_ownership(
+                    session_appointment_id=sctx.get("appointment_id"),
+                    session_email=sctx.get("patient_email"),
+                    session_phone=sctx.get("patient_phone"),
+                    appointment_id=clean_id,
+                    owner_email=patient.email if patient else None,
+                    owner_phone=patient.phone if patient else None,
+                )
+                if not own.allowed:
+                    await _log_ownership_denial(db, "reschedule_patient_appointment", clean_id, own.reason)
+                    _record("reschedule_patient_appointment", "permission_gateway", t0, "denied", ["appointment_id", "new_date", "new_time"], auth_result="DENIED")
+                    return json.dumps({"success": False, "authorized": False, "error": own.reason})
                 updated = await crud.update_appointment(
                     db,
                     clean_id,
@@ -341,12 +422,31 @@ def build_patient_tools(
 
     async def _tool_cancel_appointment(appointment_id: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("cancel_patient_appointment", ["appointment_id"], t0):
+            return denied
         clean_id = (appointment_id or "").strip().upper()
         if not _APPT_ID_RE.match(clean_id):
             _record("cancel_patient_appointment", "validation", t0, "validation_error", ["appointment_id"])
             return json.dumps({"success": False, "error": "Invalid Appointment ID format."})
         try:
             async with db_manager.session_factory() as db:
+                appt = await db.get(Appointment, clean_id)
+                if not appt:
+                    _record("cancel_patient_appointment", "hospital_ops_db", t0, "not_found", ["appointment_id"])
+                    return json.dumps({"success": False, "error": "Appointment not found."})
+                patient = await db.get(Patient, appt.patient_id)
+                own = verify_appointment_ownership(
+                    session_appointment_id=sctx.get("appointment_id"),
+                    session_email=sctx.get("patient_email"),
+                    session_phone=sctx.get("patient_phone"),
+                    appointment_id=clean_id,
+                    owner_email=patient.email if patient else None,
+                    owner_phone=patient.phone if patient else None,
+                )
+                if not own.allowed:
+                    await _log_ownership_denial(db, "cancel_patient_appointment", clean_id, own.reason)
+                    _record("cancel_patient_appointment", "permission_gateway", t0, "denied", ["appointment_id"], auth_result="DENIED")
+                    return json.dumps({"success": False, "authorized": False, "error": own.reason})
                 updated = await crud.update_appointment(db, clean_id, {"status": "Cancelled"})
             _record("cancel_patient_appointment", "hospital_ops_db", t0, "ok", ["appointment_id"])
             return json.dumps(
@@ -368,6 +468,8 @@ def build_patient_tools(
 
     async def _tool_escalate_staff(reason: str) -> str:
         t0 = time.perf_counter()
+        if denied := _check_perm("escalate_to_human_staff", ["reason"], t0):
+            return denied
         cfg = get_settings()
         _record("escalate_to_human_staff", "hospital_ops", t0, "ok", ["reason"])
         return json.dumps(
@@ -447,6 +549,7 @@ async def run_tool_augmented_turn(
     system_prompt: str,
     user_messages: list[BaseMessage],
     max_tool_rounds: int = 2,
+    trace_sink: list[dict[str, Any]] | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Run model-directed tool-calling loop and return (final_text, aggregated_telemetry)."""
     tool_map = {t.name: t for t in tools}
@@ -499,7 +602,18 @@ async def run_tool_augmented_turn(
             tc_id = tc.get("id") or f"call_{tc_name}"
             tool_obj = tool_map.get(tc_name)
             if tool_obj is None:
-                tool_out = json.dumps({"error": f"Unauthorized or unknown tool: {tc_name}"})
+                if trace_sink is not None:
+                    trace_sink.append(
+                        {
+                            "tool": tc_name,
+                            "source": "permission_gateway",
+                            "arg_keys": sorted(str(k) for k in tc_args.keys()),
+                            "status": "denied",
+                            "authorization_result": "DENIED",
+                            "latency_ms": 0,
+                        }
+                    )
+                tool_out = json.dumps({"authorized": False, "error": f"Unauthorized or unknown tool: {tc_name}"})
             else:
                 try:
                     raw_out = await tool_obj.ainvoke(tc_args)
