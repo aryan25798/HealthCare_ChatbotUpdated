@@ -42,14 +42,6 @@ StatusCallback = Callable[[str, str], Awaitable[None]]
 IrreversibleCallback = Callable[[], Awaitable[None]]
 
 
-_BEST_DOCTOR_FIND_RE = re.compile(
-    r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
-    re.I,
-)
-_CANCEL_BOOKING_FIND_RE = re.compile(
-    r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
-    re.I,
-)
 _FLEXIBLE_TIME_RE = re.compile(
     r"\b(whatever\s+(?:you|u)\s+(?:like|liked|prefer|want|pick|choose)|any\s+(?:available\s+)?(?:time|slot)|"
     r"earliest\s+(?:available\s+)?(?:time|slot)?|first\s+available|up\s+to\s+(?:you|u)|(?:you|u)\s+(?:pick|choose|decide))\b",
@@ -209,21 +201,11 @@ def _match_doctor_in_roster(
 def _regex_fallback_intake(
     text: str, retrieved_doctors: list[dict[str, Any]]
 ) -> IntakeExtraction:
-    """Deterministic fallback extractor when LLM structured output is unavailable or skipped."""
-    wants_switch = bool(
-        re.search(
-            r"\b((?:don'?t|do\s+not)\s+want\s+(?:this|that|the)\s+doctor|other\s+doctors?|another\s+doctor|who\s+else|"
-            r"different\s+doctor|switch\s+doctor|more\s+doctors|show\s+remaining|not\s+this\s+doctor)\b",
-            text,
-            re.I,
-        )
-    )
+    """Format-only value parser for dates/times/contact fields; intent decisions belong to IntakeExtraction LLM."""
     email_m = _EMAIL_FIND_RE.search(text)
     parsed_date = _parse_natural_date(text)
     parsed_time = _parse_natural_time(text)
     age_m = _AGE_FIND_RE.search(text)
-    wants_best = bool(_BEST_DOCTOR_FIND_RE.search(text))
-    wants_cancel = bool(_CANCEL_BOOKING_FIND_RE.search(text))
 
     phone_val = None
     labeled_pm = _LABELED_PHONE_RE.search(text)
@@ -261,17 +243,17 @@ def _regex_fallback_intake(
         dname = doc.get("doctor_name", "")
         base = dname.split(",")[0].strip()
         if base and base.lower() in text.lower():
-            if wants_switch or re.search(rf"(?:don'?t\s+want|not|exclude)\s+.*{re.escape(base)}", text, re.I):
+            if re.search(rf"(?:don'?t\s+want|not|exclude)\s+.*{re.escape(base)}", text, re.I):
                 rejected.append(dname)
             else:
                 selected = dname
-    if selected is None and not wants_switch and not wants_best:
+    if selected is None:
         selected = _resolve_ordinal_doctor(text, retrieved_doctors)
 
     return IntakeExtraction(
-        wants_doctor_switch=wants_switch,
-        wants_best_doctor=wants_best,
-        wants_cancel_booking=wants_cancel,
+        wants_doctor_switch=False,
+        wants_best_doctor=False,
+        wants_cancel_booking=False,
         rejected_doctor_names=rejected,
         selected_doctor=selected,
         full_name=name_val,

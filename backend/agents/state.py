@@ -392,6 +392,7 @@ class ClinicalAssessment(BaseModel):
         "answer_question",
         "acknowledge_preference",
         "switch_doctor",
+        "book_appointment",
         "ask_followup",
         "route_primary_care",
         "route_specialist",

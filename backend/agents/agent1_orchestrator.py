@@ -27,23 +27,9 @@ _CANONICAL_SUPPORTED_SPECIALTIES: tuple[str, ...] = (
     "Gastroenterology",
 )
 
-_SPECIALTY_SYNONYMS: dict[str, str] = {
-    "cardiology": "Cardiology",
-    "cardiologist": "Cardiology",
-    "cardiac": "Cardiology",
-    "heart": "Cardiology",
-    "neurology": "Neurology",
-    "neurologist": "Neurology",
-    "neuro": "Neurology",
-    "orthopedics": "Orthopedics",
+_CANONICAL_DEPT_ALIASES: dict[str, str] = {
     "orthopaedics": "Orthopedics",
     "orthopedic": "Orthopedics",
-    "orthopedist": "Orthopedics",
-    "ortho": "Orthopedics",
-    "gastroenterology": "Gastroenterology",
-    "gastroenterologist": "Gastroenterology",
-    "gastro": "Gastroenterology",
-    "gi": "Gastroenterology",
 }
 
 _PRIMARY_CARE_LABEL_SET = {
@@ -58,102 +44,11 @@ _PRIMARY_CARE_LABEL_SET = {
     "family doctor",
 }
 
-_SWITCH_RE = re.compile(
-    r"\b(other\s+doctors?|another\s+doctor|who\s+else|different\s+doctor|switch\s+doctor|"
-    r"more\s+doctors|show\s+remaining|someone\s+else|not\s+this\s+doctor|"
-    r"(?:don'?t|do\s+not)\s+want\s+this\s+doctor)\b",
-    re.I,
-)
-_PREFERENCE_OR_QUESTION_RE = re.compile(
-    r"(\?|\bwhat\s+is\b|\bwhat'?s\b|\bwhat\s+are\b|\bwhy\b|\bwhere\s+is\b|\bwhich\b|"
-    r"\bgeneral\s+physician\b|\bgeneral\s+medicine\b|\bfamily\s+doctor\b|\bnormal\s+doctor\b|"
-    r"\bgp\b|\b(?:don'?t|do\s+not)\s+want\s+(?:a\s+)?(?:specialist|neurologist|cardiologist|orthopedist|gastroenterologist)\b|"
-    r"\binstead\b|\bno\s+neurologist\b|\bjust\s+assign\s+me\b)",
-    re.I,
-)
-_BOOKING_SIGNAL_RE = re.compile(
-    r"(\bbook\b|\bappointment\b|\bschedule\b|\bconfirm\b|\bmy\s+name\s+is\b|"
-    r"\b\d{4}-\d{2}-\d{2}\b|\b\d{2}:\d{2}\b|@|\bdr\.?\s+[a-z]+)",
-    re.I,
-)
-_BEST_DOCTOR_RE = re.compile(
-    r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
-    re.I,
-)
-_ORDINAL_DOCTOR_RE = re.compile(
-    r"\b(?:the\s+)?(?:first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)\s+(?:one|doctor|physician|specialist|option)\b",
-    re.I,
-)
-_CANCEL_BOOKING_RE = re.compile(
-    r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
-    re.I,
-)
 _BOOKING_ACTIVE_STAGES = {
     "DOCTOR_SELECTED",
     "APPOINTMENT_IN_PROGRESS",
     "APPOINTMENT_CONFIRMATION",
     "PATIENT_DETAILS_COLLECTION",
-}
-_NEW_SYMPTOM_HINT_RE = re.compile(
-    r"\b(pain|ache|hedache|fever|cough|cold|vomit|nausea|dizzy|numb|fracture|swelling|swollen|"
-    r"rash|itch|skin|burning|acidity|fatigue|earache|headache|migraine|palpitation|"
-    r"blurred\s+vision|visual\s+disturb|chest\s+discomfort|stomach|stomch)\b",
-    re.I,
-)
-_HUMAN_STAFF_RE = re.compile(
-    r"\b(speak\s+(?:with|to)\s+(?:hospital\s+)?(?:staff|reception|a\s+person|someone|human)|"
-    r"human\s+review|hospital\s+receptionist|talk\s+to\s+staff)\b",
-    re.I,
-)
-_DIRECT_DOCTOR_REQ_RE = re.compile(
-    r"\b("
-    r"(?:show|find|list|recommend|check|see|need|want|looking\s+for|book|schedule)\s+"
-    r"(?:me\s+|with\s+)?(?:available\s+|an?\s+|some\s+|all\s+|the\s+)?"
-    r"(?:(?:cardiology|neurology|orthopedics?|gastroenterology|dermatology|ophthalmology|ent|pulmonology|urology|gynecology|endocrinology|general(?:\s+physician)?)\s+)?"
-    r"(?:doctors?|physicians?|specialists?|cardiologists?|neurologists?|orthopedists?|gastroenterologists?|dermatologists?|ophthalmologists?)"
-    r"|(?:i\s+need|looking\s+for|want\s+to\s+see)\s+a\s+(?:cardiologist|neurologist|orthopedist|gastroenterologist|dermatologist|ophthalmologist|doctor|physician|specialist)"
-    r"|(?:check|show)\s+(?:doctor|doctors?|slot|slots)\s+availability"
-    r"|recommend\s+doctors?"
-    r")\b",
-    re.I,
-)
-_REFUSES_FOLLOWUP_RE = re.compile(
-    r"\b(don'?t\s+want\s+to\s+answer|prefer\s+not\s+to\s+(?:say|answer)|skip\s+(?:this|questions?)?|"
-    r"just\s+show\s+(?:me\s+)?(?:the\s+)?doctors?|no\s+more\s+questions|skip\s+to\s+doctors?)\b",
-    re.I,
-)
-_EXPLICIT_GP_PREF_RE = re.compile(
-    r"\b(general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|primary\s+care|\bgp\b)\b",
-    re.I,
-)
-_SAFETY_CLEARANCE_REPLY_RE = re.compile(
-    r"^\s*(?:no|nope|nah|none|nothing|negative|not\s+at\s+all|all\s+clear|"
-    r"no\s+(?:no\s+)?(?:emergency(?:\s+(?:things?|signs?|symptoms?))?|warning\s+signs?|red\s+flags?)|"
-    r"none\s+of\s+(?:those|them|these|that)|"
-    r"nothing\s+(?:is\s+there|like\s+that|at\s+all)|no\s+symptoms?|i\s+don'?t\s+have\s+any)[.!?\s]*$",
-    re.I,
-)
-_SAFETY_CLEARANCE_PHRASE_RE = re.compile(
-    r"\b(no\s+(?:no\s+)?(?:emergency(?:\s+(?:things?|signs?|symptoms?))?|warning\s+signs?|red\s+flags?)|"
-    r"none\s+of\s+(?:those|them|these|that)|nothing\s+(?:is\s+there|like\s+that))\b",
-    re.I,
-)
-
-_AMBIGUOUS_SURGERY_RE = re.compile(r"\b(surgeon|surgery|surgical)\b", re.I)
-_SPECIFIC_SURGERY_BODY_RE = re.compile(
-    r"\b(knee|joint|hip|shoulder|ankle|wrist|spine|back|bone|orthoped\w*|heart|cardiac|valve|bypass|"
-    r"brain|neuro\w*|stomach|abdom\w*|gallbladder|hernia|appendix|gastro\w*|plastic|cosmetic|ent|ear|"
-    r"nose|sinus|eye|cataract|lasik|skin|dental|tooth|oral|urolog\w*|gynecolog\w*|kidney|thyroid)\b",
-    re.I,
-)
-
-_SYMPTOM_GROUPS: dict[str, tuple[str, ...]] = {
-    "cardiac": ("heart", "palpitation", "cardiac", "blood pressure", "hypertension", "chest discomfort", "skipping beats"),
-    "neuro": ("headache", "hedache", "migraine", "numb", "tingling", "dizzy", "vertigo", "nerve", "vision", "visual"),
-    "ortho": ("knee", "joint", "back pain", "spine", "shoulder", "ankle", "wrist", "fracture", "sprain", "swollen joint"),
-    "gastro": ("stomach", "stomch", "abdom", "acidity", "reflux", "nausea", "vomit", "diarrhea", "ulcer", "liver", "digestive"),
-    "respiratory_fever": ("fever", "cough", "cold", "flu", "sore throat", "chills", "earache", "runny nose"),
-    "derm": ("rash", "itch", "eczema", "skin"),
 }
 
 _CLINICAL_ASSESSMENT_PROMPT = """Agent 1 — Clinical Triage & Care Coordinator for Aegis Multi-Specialty Hospital.
@@ -165,115 +60,12 @@ RULES:
 1. FACTS: Put active symptoms in `active_symptoms`, negated in `denied_symptoms`, past in `historical_symptoms`, hypothetical in `hypothetical_symptoms`, missing in `missing_information`. Put temp (102, 38.9) in `temperature_value`+`temperature_unit` ('F'/'C'/'unknown'), NEVER in `reported_severity`. Set `weakness_type` ('generalized_fatigue', 'focal_limb', 'difficulty_standing_walking', 'unclear' for bare 'yes weakness', or 'none'). Answering Pending Question -> `answering_pending_question=True`, `ANSWER_TO_FOLLOW_UP`. Keep unresolved requests in `secondary_request_to_remember`.
 2. INTENT:
    - Bare surgeon/surgery (no body part/condition) -> `ambiguous_service_request='surgeon'`, `secondary_request_to_remember='surgeon appointment'`, `additional_information_required=True`, `ask_followup` ('Which condition or body part do you need surgery for?'). Never `human_review`.
+   - Doctors already shown: 'best one'/booking/slot -> `REQUEST_BEST_DOCTOR` or `REQUEST_APPOINTMENT` + `book_appointment`; 'another/other doctor' -> `REQUEST_DIFFERENT_DOCTOR` + `switch_doctor`.
    - Hospital ops/clarification/post-doctor "what to do next?" -> `HOSPITAL_OPERATIONS`, `hospital_info`, `answer_question`, set `direct_question_to_answer`.
    - GP preference -> `general_physician` ONLY if explicitly requested. Rejecting specialist -> `reject_specialist`, `acknowledge_preference`.
    - `UNRELATED_QUERY` -> `domain_in_scope=False`, `out_of_scope`.
 3. SAFETY: `emergency_escalation_required=True` ONLY for red flags (chest pain+dyspnea, stroke signs, focal limb weakness, difficulty standing+fever, fainting, severe bleeding, self-harm, seizures, headache+fever+neck stiffness/confusion). Uncomplicated fever/headache -> `ask_followup`. Pain 9-10/10 (NOT fever temp 102) or vision changes -> `requires_urgent_safety_screening=True`. Denial ("no"/"none"/"no emergency things") -> `safety_warning_signs_cleared=True`.
-4. ROUTING: Bare symptom missing duration/temp/onset/severity -> `ask_followup` (clinical only). Brain/vision/migraine->`Neurology`; heart/palpitations->`Cardiology`; knee/joint/back/ortho->`Orthopedics`; GI/stomach->`Gastroenterology`; plastic/general/ENT/skin/eye->actual specialty name. Never diagnose."""
-
-
-def _symptom_group(text: str) -> str | None:
-    low = (text or "").lower()
-    for grp, kws in _SYMPTOM_GROUPS.items():
-        if any(k in low for k in kws):
-            return grp
-    return None
-
-
-def _detect_complaint_change(user_input: str, prev_complaint: str | None) -> bool:
-    if not prev_complaint or not user_input:
-        return False
-    low = user_input.lower()
-    has_explicit_pivot = bool(
-        re.search(r"\b(actually|instead|never\s+mind|different\s+issue|new\s+problem|another\s+issue)\b", low)
-    )
-    prev_grp = _symptom_group(prev_complaint)
-    curr_grp = _symptom_group(user_input)
-    if prev_grp and curr_grp and curr_grp != prev_grp:
-        if has_explicit_pivot or not re.search(
-            r"\b(since|for\s+\d+|yesterday|mild|moderate|severe|constant|intermittent|also)\b", low
-        ):
-            return True
-    return has_explicit_pivot and bool(_NEW_SYMPTOM_HINT_RE.search(low))
-
-
-def _is_continuation(
-    state: HospitalAgentState,
-    user_input: str,
-    retrieved_doctors: list[dict[str, Any]],
-    reroute_reason: str | None,
-    complaint_changed: bool,
-) -> tuple[bool, bool]:
-    """Return (is_continuation, wants_doctor_switch) when prior doctor list or booking draft is active."""
-    if reroute_reason or not retrieved_doctors or complaint_changed:
-        return (False, False)
-
-    # Edge Case #25: If appointment was already confirmed and patient introduces symptoms, start fresh triage
-    if state.get("booking_confirmed") and _NEW_SYMPTOM_HINT_RE.search(user_input):
-        return (False, False)
-
-    prev_stage = state.get("workflow_stage") or "INITIAL"
-    has_active_booking = (
-        prev_stage in _BOOKING_ACTIVE_STAGES or bool(state.get("pending_field"))
-    ) and not state.get("booking_confirmed")
-
-    # Never hijack questions, pathway preferences (GP / specialist rejection), surgical pivots, or new symptoms!
-    if (
-        _PREFERENCE_OR_QUESTION_RE.search(user_input)
-        or _NEW_SYMPTOM_HINT_RE.search(user_input)
-        or _AMBIGUOUS_SURGERY_RE.search(user_input)
-        or _SPECIFIC_SURGERY_BODY_RE.search(user_input)
-        or re.search(r"\b(weak|weakness|no\s+emergency|no\s+red\s+flag)\b", user_input, re.I)
-    ):
-        if _SWITCH_RE.search(user_input) and not re.search(
-            r"\b(general\s+physician|general\s+medicine|family\s+doctor|\bgp\b|neurologist|cardiologist|orthopedist|gastroenterologist|specialist)\b",
-            user_input,
-            re.I,
-        ):
-            return (True, True)
-        return (False, False)
-
-    if _SWITCH_RE.search(user_input):
-        return (True, True)
-
-    if re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", user_input, re.I):
-        return (False, False)
-
-    if _BEST_DOCTOR_RE.search(user_input) or _ORDINAL_DOCTOR_RE.search(user_input) or _CANCEL_BOOKING_RE.search(user_input):
-        return (True, False)
-
-    if has_active_booking:
-        return (True, False)
-
-    lowered = user_input.lower()
-    for doc in retrieved_doctors:
-        doc_name = (doc.get("doctor_name") or "").lower()
-        clean = doc_name.split(",")[0].replace("dr.", "").strip()
-        parts = [p for p in clean.split() if len(p) >= 3]
-        if any(part in lowered for part in parts):
-            return (True, False)
-
-    if _BOOKING_SIGNAL_RE.search(user_input):
-        # Never treat "schedule with specialist" / "book a cardiologist" as booking the currently shown GP list.
-        if (
-            state.get("care_type") == "General"
-            and re.search(
-                r"\b(specialist|neurologist|cardiologist|orthopedist|gastroenterologist)\b",
-                user_input,
-                re.I,
-            )
-        ) or (
-            state.get("care_type") == "Specialised"
-            and re.search(
-                r"\b(general\s+physician|general\s+medicine|family\s+doctor|\bgp\b)\b",
-                user_input,
-                re.I,
-            )
-        ):
-            return (False, False)
-        return (True, False)
-
-    return (False, False)
+4. ROUTING: Bare symptom missing duration/temp/onset/severity -> `ask_followup` (clinical only). Brain/vision/migraine->`Neurology`; heart/palpitations->`Cardiology`; knee/joint/back/ortho->`Orthopedics`; GI/stomach->`Gastroenterology`; plastic/ENT/skin/eye->actual specialty name. Never diagnose."""
 
 
 _SEVERE_RATING_RE = re.compile(
@@ -341,7 +133,7 @@ def _normalize_specialties(
         low = " ".join(cleaned.lower().replace("_", " ").replace("-", " ").split())
         if low in _PRIMARY_CARE_LABEL_SET:
             continue
-        mapped = _SPECIALTY_SYNONYMS.get(low) or supported_lookup.get(low)
+        mapped = _CANONICAL_DEPT_ALIASES.get(low) or supported_lookup.get(low)
         if mapped and mapped in supported_set:
             if mapped not in supported_targets:
                 supported_targets.append(mapped)
@@ -508,8 +300,8 @@ def _merge_clinical_profile(
         if (
             not existing_pc
             or reset
-            or _symptom_group(assessment.primary_complaint) is not None
-            or _symptom_group(existing_pc) is None
+            or assessment.complaint_changed
+            or not assessment.answering_pending_question
         ):
             base["primary_complaint"] = assessment.primary_complaint
 
@@ -654,28 +446,6 @@ async def agent1_orchestrator_node(
             "agent_route": "agent1_domain_guard",
         }
 
-    # 3. Direct request to speak with hospital staff -> Human Care Desk handoff
-    if _HUMAN_STAFF_RE.search(user_input):
-        return {
-            "domain_allowed": True,
-            "conversational_intent": "REQUEST_HUMAN_ASSISTANCE",
-            "care_pathway": "human_review",
-            "human_review_reason": "Patient requested direct assistance from hospital staff.",
-            "prev_workflow_stage": prev_stage,
-            "workflow_stage": "HANDOFF_REQUIRED",
-            "response_type": "operational_error",
-            "transition_reason": "explicit_staff_handoff",
-            "last_user_message": user_input,
-            "fallback_triggered": True,
-            "mcp_server_used": "none",
-            "show_doctors_in_response": False,
-            "show_guidance_in_response": False,
-            "retrieved_doctors": [],
-            "guidance_steps": [],
-            "next_route": "agent3_coordinator",
-            "agent_route": "agent1_staff_handoff",
-        }
-
     # 3.5 Fresh greeting / polite closing fast-path (avoids redundant structured LLM + MCP metadata calls)
     if (
         domain_res.category == "GREETING_SMALLTALK"
@@ -706,43 +476,33 @@ async def agent1_orchestrator_node(
             "agent_route": "agent1_greeting_fastpath",
         }
 
-    # 4. Complaint-change / active-doctor continuation check
-    complaint_changed_heuristic = _detect_complaint_change(user_input, prev_complaint)
-    is_cont, wants_switch = _is_continuation(
-        state, user_input, retrieved_doctors, reroute_reason, complaint_changed_heuristic
+    # 4. Active booking form-filling state continuation (LLM intake in Agent 3 handles details/questions/cancellation)
+    has_active_booking = (
+        bool(retrieved_doctors)
+        and not reroute_reason
+        and not state.get("booking_confirmed")
+        and (prev_stage in _BOOKING_ACTIVE_STAGES or bool(state.get("pending_field")))
+        and "?" not in user_input
+        and not re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", user_input, re.I)
     )
-    if is_cont:
-        if wants_switch:
-            cont_intent = "REQUEST_DIFFERENT_DOCTOR"
-        elif _CANCEL_BOOKING_RE.search(user_input):
-            cont_intent = "CANCEL_APPOINTMENT"
-        elif _BEST_DOCTOR_RE.search(user_input):
-            cont_intent = "REQUEST_BEST_DOCTOR"
-        elif state.get("pending_field"):
-            cont_intent = "ANSWER_TO_PENDING_QUESTION"
-        else:
-            cont_intent = "REQUEST_APPOINTMENT"
+    if has_active_booking:
         return {
             "domain_allowed": True,
-            "conversational_intent": cont_intent,
-            "doctor_switch_requested": wants_switch,
+            "conversational_intent": "ANSWER_TO_PENDING_QUESTION" if state.get("pending_field") else "REQUEST_APPOINTMENT",
+            "doctor_switch_requested": False,
             "fallback_triggered": False,
             "prev_workflow_stage": prev_stage,
-            "care_pathway": "doctor_switch" if wants_switch else "appointment_intake",
+            "care_pathway": "appointment_intake",
             "direct_question_topic": None,
             "pending_field": state.get("pending_field"),
             "pending_question": state.get("pending_question"),
-            "workflow_stage": (
-                "APPOINTMENT_SELECTION"
-                if wants_switch
-                else "PATIENT_DETAILS_COLLECTION"
-            ),
-            "transition_reason": "doctor_switch" if wants_switch else "active_booking_intake",
+            "workflow_stage": "PATIENT_DETAILS_COLLECTION",
+            "transition_reason": "active_booking_intake",
             "last_user_message": user_input,
-            "show_doctors_in_response": wants_switch,
+            "show_doctors_in_response": False,
             "show_guidance_in_response": False,
             "next_route": "agent3_coordinator",
-            "agent_route": "agent1_switch" if wants_switch else "agent1_intake",
+            "agent_route": "agent1_intake",
         }
 
     # 5. Query live supported specialties & primary-care issues via MCP (safe cached lookup)
@@ -836,25 +596,7 @@ async def agent1_orchestrator_node(
             type(exc).__name__,
             exc,
         )
-        # Critical Rule #8 & #13: NEVER fall back to General Physicians on LLM error or malformed output!
-        # Only route cleanly if user explicitly named a supported specialty; else Human Care Desk review.
-        explicit_spec = None
-        for syn, canonical in _SPECIALTY_SYNONYMS.items():
-            if re.search(rf"\b{re.escape(syn)}\b", user_input, re.I) and canonical in supported_set:
-                explicit_spec = canonical
-                break
-        if explicit_spec:
-            return {
-                "domain_allowed": True,
-                "intent": "Specialised",
-                "care_pathway": "specialist",
-                "target_specialties": [explicit_spec],
-                "unsupported_specialties": [],
-                "workflow_stage": "DOCTOR_DISCOVERY",
-                "next_route": "agent2a_specialist",
-                "agent_route": "agent1_explicit_spec_recovery->agent2a_specialist",
-                "reroute_reason": None,
-            }
+        # Honest, safe error when LLM fails — NEVER substitute rule-based specialty guessing or fake intelligence
         return {
             "domain_allowed": True,
             "fallback_triggered": True,
@@ -881,11 +623,7 @@ async def agent1_orchestrator_node(
             assessment.domain_in_scope = True
             assessment.domain_category = domain_res.category
             if assessment.intent_category == "out_of_scope":
-                assessment.intent_category = (
-                    "direct_doctor_request"
-                    if _DIRECT_DOCTOR_REQ_RE.search(user_input)
-                    else "insufficient_information"
-                )
+                assessment.intent_category = "insufficient_information"
         else:
             cat = assessment.domain_category
             mapped_cat = cat if cat in {"VETERINARY", "PROGRAMMING_TECH", "ADVERSARIAL"} else "GENERAL_KNOWLEDGE"
@@ -909,7 +647,10 @@ async def agent1_orchestrator_node(
             }
 
     # 8. Deterministic Clinical Safety Policy Engine Validation (prevents BOTH over-escalation & under-escalation)
-    explicit_gp_in_text = bool(_EXPLICIT_GP_PREF_RE.search(user_input))
+    explicit_gp_in_text = (
+        assessment.patient_pathway_preference == "general_physician"
+        and assessment.conversational_intent in {"REQUEST_GENERAL_PHYSICIAN", "CARE_PATHWAY_PREFERENCE"}
+    )
     raw_llm_pref = assessment.patient_pathway_preference
     if raw_llm_pref == "general_physician" and not explicit_gp_in_text:
         raw_llm_pref = "none"
@@ -919,16 +660,10 @@ async def agent1_orchestrator_node(
         prev_stage == "SAFETY_ASSESSMENT"
         or (prev_stage == "FOLLOW_UP_REQUIRED" and bool(safety_questions_asked))
     )
-    deterministic_safety_clearance = (
-        in_safety_followup
-        and not assessment.emergency_escalation_required
-        and (
-            bool(_SAFETY_CLEARANCE_REPLY_RE.match(user_input))
-            or bool(_SAFETY_CLEARANCE_PHRASE_RE.search(user_input))
-        )
-    )
     newly_cleared_safety = bool(
-        assessment.safety_warning_signs_cleared or deterministic_safety_clearance
+        assessment.safety_warning_signs_cleared
+        and in_safety_followup
+        and not assessment.emergency_escalation_required
     )
     reiterated_gp_after_safety = (
         prev_stage == "SAFETY_ASSESSMENT"
@@ -944,22 +679,12 @@ async def agent1_orchestrator_node(
         else (prev_safety_screened or newly_cleared_safety or reiterated_gp_after_safety)
     )
 
-    is_specific_surgical_req = bool(
-        _AMBIGUOUS_SURGERY_RE.search(user_input)
-        and _SPECIFIC_SURGERY_BODY_RE.search(user_input)
-    )
-    prev_was_service_clarification = bool(
-        prev_complaint
-        and _AMBIGUOUS_SURGERY_RE.search(prev_complaint)
-        and not _SPECIFIC_SURGERY_BODY_RE.search(prev_complaint)
-        and _symptom_group(user_input) is not None
-    )
     reset_intake = bool(
-        complaint_changed_heuristic
-        or assessment.complaint_changed
-        or prev_was_service_clarification
-        or (is_specific_surgical_req and bool(prev_complaint))
-        or state.get("booking_confirmed")
+        assessment.complaint_changed
+        or (
+            bool(state.get("booking_confirmed"))
+            and bool(assessment.active_symptoms or assessment.primary_complaint)
+        )
     )
     if reset_intake:
         intake_turns = 0
@@ -990,22 +715,23 @@ async def agent1_orchestrator_node(
         if rem and rem.lower() not in {r.lower() for r in updated_pending_requests}:
             updated_pending_requests.append(rem)
     is_bare_surgical_req = (
-        bool(_AMBIGUOUS_SURGERY_RE.search(user_input))
-        and not is_specific_surgical_req
-        and not assessment.possible_specialties
-    ) or (
         bool(assessment.ambiguous_service_request)
-        and not prev_complaint
-        and not retrieved_doctors
-        and not safety_questions_asked
-        and _symptom_group(user_input) is None
-        and not assessment.primary_complaint
+        and not assessment.possible_specialties
         and not assessment.active_symptoms
+        and not safety_questions_asked
     )
     if is_bare_surgical_req:
         if "surgeon appointment" not in {r.lower() for r in updated_pending_requests}:
             updated_pending_requests.append("surgeon appointment")
-    elif is_specific_surgical_req:
+    elif (
+        assessment.possible_specialties
+        and any("surgeon" in r.lower() for r in updated_pending_requests)
+        and (
+            assessment.intent_category == "direct_doctor_request"
+            or assessment.conversational_intent == "REQUEST_SPECIALIST"
+            or assessment.complaint_changed
+        )
+    ):
         updated_pending_requests = [
             r for r in updated_pending_requests if "surgeon" not in r.lower()
         ]
@@ -1150,7 +876,7 @@ async def agent1_orchestrator_node(
 
     if assessment.wants_human_staff or (
         assessment.next_workflow_action == "human_review"
-        and not _AMBIGUOUS_SURGERY_RE.search(user_input)
+        and not is_bare_surgical_req
         and policy_dec.disposition != "URGENT_CLINICAL_ASSESSMENT"
     ):
         return {
@@ -1184,13 +910,13 @@ async def agent1_orchestrator_node(
         and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
     )
 
-    if (is_question_intent and not _DIRECT_DOCTOR_REQ_RE.search(user_input)) or (
+    if (is_question_intent and assessment.intent_category != "direct_doctor_request") or (
         (
             assessment.intent_category == "hospital_info"
             or assessment.next_workflow_action == "hospital_info"
         )
         and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
-        and not _DIRECT_DOCTOR_REQ_RE.search(user_input)
+        and assessment.intent_category != "direct_doctor_request"
         and raw_llm_pref == "none"
     ):
         resp_kind = (
@@ -1319,7 +1045,7 @@ async def agent1_orchestrator_node(
         policy_dec.disposition == "NEEDS_MORE_INFORMATION"
         and policy_dec.recommended_questions
     ):
-        if assessment.refuses_followup or _REFUSES_FOLLOWUP_RE.search(user_input):
+        if assessment.refuses_followup:
             return {
                 "domain_allowed": True,
                 "emergency_flag": False,
@@ -1430,6 +1156,43 @@ async def agent1_orchestrator_node(
             "show_guidance_in_response": False,
             "next_route": "agent3_coordinator",
             "agent_route": "agent1_switch",
+            **telemetry,
+        }
+
+    # 11.3 LLM-classified booking selection / best-doctor / cancellation when doctors are already shown
+    if (
+        retrieved_doctors
+        and not reset_intake
+        and not assessment.wants_human_staff
+        and (
+            assessment.conversational_intent
+            in {
+                "REQUEST_BEST_DOCTOR",
+                "REQUEST_APPOINTMENT",
+                "CONFIRM_APPOINTMENT",
+                "CANCEL_APPOINTMENT",
+                "RESCHEDULE_APPOINTMENT",
+            }
+            or assessment.next_workflow_action == "book_appointment"
+        )
+    ):
+        return {
+            "domain_allowed": True,
+            "conversational_intent": assessment.conversational_intent,
+            "doctor_switch_requested": False,
+            "fallback_triggered": False,
+            "prev_workflow_stage": prev_stage,
+            "care_pathway": "appointment_intake",
+            "direct_question_topic": None,
+            "pending_field": state.get("pending_field"),
+            "pending_question": state.get("pending_question"),
+            "workflow_stage": "PATIENT_DETAILS_COLLECTION",
+            "transition_reason": f"llm_booking:{assessment.conversational_intent}",
+            "last_user_message": user_input,
+            "show_doctors_in_response": False,
+            "show_guidance_in_response": False,
+            "next_route": "agent3_coordinator",
+            "agent_route": "agent1_intake",
             **telemetry,
         }
 
@@ -1621,17 +1384,6 @@ async def agent1_orchestrator_node(
         prev_targets = [s for s in (state.get("target_specialties") or []) if s in supported_set]
         if prev_targets:
             supported_targets = prev_targets
-        else:
-            grp_to_spec = {
-                "neuro": "Neurology",
-                "cardiac": "Cardiology",
-                "ortho": "Orthopedics",
-                "gastro": "Gastroenterology",
-            }
-            inferred_grp = _symptom_group(chief_complaint or prev_complaint or "")
-            inferred_spec = grp_to_spec.get(inferred_grp or "")
-            if inferred_spec and inferred_spec in supported_set:
-                supported_targets = [inferred_spec]
 
     conf = float(assessment.classification_confidence)
     if conf >= settings.confidence_high_threshold:
@@ -1643,41 +1395,10 @@ async def agent1_orchestrator_node(
 
     direct_req = bool(
         assessment.intent_category == "direct_doctor_request"
-        or _DIRECT_DOCTOR_REQ_RE.search(user_input)
-        or is_specific_surgical_req
+        or assessment.conversational_intent == "REQUEST_SPECIALIST"
+        or bool(assessment.requested_doctor_name)
     )
-    if direct_req and not supported_targets and not unsupported_targets:
-        for syn, canonical in _SPECIALTY_SYNONYMS.items():
-            if re.search(rf"\b{re.escape(syn)}\b", user_input, re.I):
-                if canonical in supported_set:
-                    supported_targets = [canonical]
-                else:
-                    unsupported_targets = [canonical]
-                break
-    if is_specific_surgical_req and not supported_targets and not unsupported_targets:
-        _surgical_body_map = (
-            (r"\b(knee|joint|hip|shoulder|ankle|wrist|spine|back|bone|orthoped\w*)\b", "Orthopedics"),
-            (r"\b(heart|cardiac|valve|bypass)\b", "Cardiology"),
-            (r"\b(brain|neuro\w*)\b", "Neurology"),
-            (r"\b(stomach|abdom\w*|gallbladder|hernia|appendix|gastro\w*)\b", "Gastroenterology"),
-            (r"\b(plastic|cosmetic)\b", "Plastic Surgery"),
-            (r"\b(eye|cataract|lasik)\b", "Ophthalmology"),
-            (r"\b(ent|ear|nose|sinus)\b", "ENT"),
-            (r"\b(dental|tooth|oral)\b", "Dentistry"),
-            (r"\b(kidney|urolog\w*)\b", "Urology"),
-            (r"\b(skin)\b", "Dermatology"),
-            (r"\b(gynecolog\w*)\b", "Gynecology"),
-        )
-        for pat, canonical in _surgical_body_map:
-            if re.search(pat, user_input, re.I):
-                if canonical in supported_set:
-                    supported_targets = [canonical]
-                else:
-                    unsupported_targets = [canonical]
-                break
-    refuses_followup = bool(
-        assessment.refuses_followup or _REFUSES_FOLLOWUP_RE.search(user_input)
-    )
+    refuses_followup = bool(assessment.refuses_followup)
     if assessment.wants_human_staff:
         refuses_followup = False
 
@@ -1799,12 +1520,6 @@ async def agent1_orchestrator_node(
                         if assessment.follow_up_questions
                         else None
                     )
-                    if (
-                        prev_was_service_clarification
-                        and followup_q
-                        and _AMBIGUOUS_SURGERY_RE.search(followup_q)
-                    ):
-                        followup_q = None
                 return {
                     "domain_allowed": True,
                     "emergency_flag": False,

@@ -141,72 +141,10 @@ _GENERAL_KNOWLEDGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
-_HOSPITAL_OPS_RE = re.compile(
-    r"\b("
-    r"visiting\s+hours|opening\s+hours|hospital\s+hours|timings|departments?|services\s+available|what\s+services|"
-    r"hospital\s+location|where\s+is\s+(?:the\s+|your\s+)?hospital|address|parking|billing|insurance|"
-    r"what\s+should\s+i\s+bring|bring\s+for\s+(?:my\s+|an?\s+)?appointment|prepare\s+for\s+(?:my\s+|an?\s+)?appointment|"
-    r"preparation\s+instructions|care\s+desk|helpline|contact\s+number|phone\s+number|APT-[A-Z0-9-]{6,24}"
-    r")\b",
-    re.I,
-)
-
-# Positive healthcare / hospital / appointment / symptom signals
-_HEALTHCARE_ALLOW_RE = re.compile(
-    r"\b("
-    r"symptom|symptoms|pain|ache|hedache|headache|migraine|fever|cough|cold|flu|sore\s+throat|throat|"
-    r"stomach|stomch|abdom|nausea|vomit|diarrhea|constipation|acidity|reflux|gerd|ulcer|gastr|"
-    r"heart|palpitation|cardiac|blood\s+pressure|hypertension|ecg|chest|breath|wheez|asthma|dizzy|vertigo|"
-    r"numb|tingl|tremor|seizure|nerve|neuro|joint|knee|back|spine|shoulder|ankle|wrist|"
-    r"fracture|sprain|arthritis|ortho|swollen|rash|itch|skin|allergy|allergic|fatigue|tired|weakness|swelling|"
-    r"ear|eye|vision|weight|urinary|thyroid|diabetes|staff|reception|"
-    r"doctor|physician|specialist|cardiolog|neurolog|orthoped|gastroenterolog|dermatolog|ophthalmolog|"
-    r"ent|pulmonolog|urolog|gynecolog|endocrinolog|surgeon|surgery|surgical|general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b|"
-    r"appointment|book|schedule|reschedule|cancel|available|availability|slot|slots|clinic|hospital|"
-    r"location|located|address|triage|consult|consultation|visiting\s+hours|care\s+desk|medical|health|sick|ill|unwell|"
-    r"weak|tired|temperature|thermometer|"
-    r"feeling\s+bad|feeling\s+sick|infection|injury|bleeding|cramp|chills|burning|urine|earache|"
-    r"blurred\s+vision|medicine|medication|prescri|diagnos|dog\s+bite|cat\s+bite|pet\s+scan|cat\s+scan"
-    r")\b",
-    re.I,
-)
-
 _GREETING_RE = re.compile(
     r"^(hi|hello|hey|good\s+(morning|afternoon|evening)|greetings|namaste|thanks|thank\s+you|ok|okay|bye|goodbye)[!.?,\s]*$",
     re.I,
 )
-
-_BOOKING_CONTINUATION_HINT_RE = re.compile(
-    r"(@|\b\d{4}-\d{2}-\d{2}\b|\b\d{2}:\d{2}\b|\bdr\.?\s+[a-z]{2,}|\bage\s*[:=]?\s*\d{1,3}\b|"
-    r"\b(male|female)\b|\b(show\s+other|other\s+doctors?|another\s+doctor|who\s+else|switch)\b)",
-    re.I,
-)
-
-_CLINICAL_FOLLOWUP_HINT_RE = re.compile(
-    r"\b(since|for\s+\d+|yesterday|today|morning|night|days?|weeks?|hours?|months?|"
-    r"mild|moderate|severe|constant|continuous|intermittent|comes\s+and\s+goes|on\s+and\s+off|"
-    r"better|worse|worsening|throbbing|sharp|dull|yes|no|not\s+really|none|skip|"
-    r"weak|little\s+bit|no\s+emergency|nothing|\d{2,3}(?:\.\d)?\s*(?:f|c|°f|°c)?)\b",
-    re.I,
-)
-
-_ACTIVE_CLINICAL_STAGES = {
-    "COMPLAINT_UNDERSTANDING",
-    "FOLLOW_UP_REQUIRED",
-    "SAFETY_ASSESSMENT",
-    "WAITING_FOR_PATIENT_PREFERENCE",
-    "CARE_PATHWAY_SELECTION",
-    "CLINICAL_INFORMATION_COLLECTION",
-    "CARE_COORDINATION",
-    "DOCTOR_DISCOVERY",
-    "DOCTOR_SELECTED",
-    "DISPLAYING_DOCTOR_OPTIONS",
-    "APPOINTMENT_SELECTION",
-    "APPOINTMENT_IN_PROGRESS",
-    "APPOINTMENT_CONFIRMATION",
-    "PATIENT_DETAILS_COLLECTION",
-    "BOOKING_REVIEW",
-}
 
 
 def is_veterinary_request(text: str) -> bool:
@@ -324,56 +262,7 @@ def validate_domain(
             reason="Polite greeting or closing.",
         )
 
-    # 5. Clear human healthcare / appointment / hospital operational query
-    if _HOSPITAL_OPS_RE.search(cleaned) and not re.search(
-        r"\b(pain|ache|fever|cough|rash|bleeding|headache|migraine|dizzy|swelling|nausea|vomit|doctors?|physicians?|specialists?)\b",
-        cleaned,
-        re.I,
-    ):
-        return DomainValidationResult(
-            allowed=True,
-            category="HOSPITAL_OPERATIONS",
-            reason="Hospital operational / policy / appointment-ID query.",
-        )
-
-    if _HEALTHCARE_ALLOW_RE.search(cleaned):
-        category: DomainCategory = (
-            "APPOINTMENT"
-            if re.search(r"\b(book|schedule|reschedule|cancel|appointment|slot)\b", cleaned, re.I)
-            else "HUMAN_HEALTHCARE"
-        )
-        return DomainValidationResult(
-            allowed=True,
-            category=category,
-            reason="Human healthcare / hospital request.",
-        )
-
-    # 6. Active clinical or booking workflow continuation (e.g. single-field answers like "Aryan", "24", "10 AM")
-    if active_stage in {
-        "DOCTOR_SELECTED",
-        "APPOINTMENT_IN_PROGRESS",
-        "APPOINTMENT_CONFIRMATION",
-        "PATIENT_DETAILS_COLLECTION",
-    }:
-        return DomainValidationResult(
-            allowed=True,
-            category="APPOINTMENT",
-            reason="Active appointment details collection response.",
-        )
-
-    if (
-        active_stage in _ACTIVE_CLINICAL_STAGES
-        or has_active_doctors
-        or has_chief_complaint
-    ):
-        if _BOOKING_CONTINUATION_HINT_RE.search(cleaned) or _CLINICAL_FOLLOWUP_HINT_RE.search(cleaned):
-            return DomainValidationResult(
-                allowed=True,
-                category="HUMAN_HEALTHCARE",
-                reason="Active clinical intake or appointment continuation.",
-            )
-
-    # 7. Fall through as AMBIGUOUS so Agent 1's structured classifier evaluates domain_in_scope
+    # 5. Fall through as AMBIGUOUS so Agent 1's LLM evaluates domain_in_scope with full context
     return DomainValidationResult(
         allowed=True,
         category="AMBIGUOUS",

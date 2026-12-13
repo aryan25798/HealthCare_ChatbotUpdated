@@ -394,6 +394,25 @@ class ScriptedChatModel:
 
             ext = _regex_fallback_intake(text, [])
             if re.search(
+                r"\b((?:don'?t|do\s+not)\s+want\s+(?:this|that|the)\s+doctor|other\s+doctors?|another\s+doctor|who\s+else|"
+                r"different\s+doctor|switch\s+doctor|more\s+doctors|show\s+remaining|not\s+this\s+doctor)\b",
+                text,
+                re.I,
+            ):
+                ext.wants_doctor_switch = True
+            if re.search(
+                r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
+                text,
+                re.I,
+            ):
+                ext.wants_best_doctor = True
+            if re.search(
+                r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
+                text,
+                re.I,
+            ):
+                ext.wants_cancel_booking = True
+            if re.search(
                 r"\b(fill\s+(?:it\s+)?(?:with\s+)?yourself|fill\s+sample\s+data|sample\s+data|don'?t\s+want\s+to\s+fill|auto\s*-?\s*fill)\b",
                 text,
                 re.I,
@@ -476,6 +495,72 @@ class ScriptedChatModel:
                 classification_confidence=0.95,
                 additional_information_required=False,
                 next_workflow_action="domain_restrict",
+            )
+
+        # 1.25 Explicit human staff request, doctor switch, or best-doctor booking when doctors are shown
+        if re.search(
+            r"\b(speak\s+(?:with|to)\s+(?:hospital\s+)?(?:staff|reception|a\s+person|someone|human)|"
+            r"human\s+review|hospital\s+receptionist|talk\s+to\s+staff)\b",
+            low_latest,
+        ):
+            return ClinicalAssessment(
+                conversational_intent="REQUEST_HUMAN_ASSISTANCE",
+                intent_category="hospital_info",
+                wants_human_staff=True,
+                classification_confidence=0.95,
+                next_workflow_action="human_review",
+            )
+
+        _m_shown = re.search(r"previously shown doctors\s*\((\d+)\)", full_payload, re.I)
+        if _m_shown and int(_m_shown.group(1)) > 0:
+            if re.search(
+                r"\b(other\s+doctors?|another\s+doctor|who\s+else|different\s+doctor|switch\s+doctor|"
+                r"more\s+doctors|show\s+remaining|someone\s+else|show\s+me\s+others|"
+                r"(?:don'?t|do\s+not)\s+want\s+this\s+doctor)\b",
+                low_latest,
+            ):
+                return ClinicalAssessment(
+                    conversational_intent="REQUEST_DIFFERENT_DOCTOR",
+                    intent_category="direct_doctor_request",
+                    classification_confidence=0.92,
+                    next_workflow_action="switch_doctor",
+                )
+            if re.search(
+                r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
+                low_latest,
+            ):
+                return ClinicalAssessment(
+                    conversational_intent="REQUEST_BEST_DOCTOR",
+                    intent_category="direct_doctor_request",
+                    classification_confidence=0.92,
+                    next_workflow_action="book_appointment",
+                )
+            if (
+                re.search(
+                    r"\b(select|book|schedule|appoint|confirm|dr\.?|first\s+one|second\s+one|third\s+one|fourth\s+one|fifth\s+one|last\s+one)\b",
+                    low_latest,
+                )
+                and not re.search(r"\b(general\s+physician|general\s+medicine|specialist|cardiolog|neurolog|orthoped|gastroenterolog|what|why|where|when|how|\?)\b", low_latest)
+            ):
+                return ClinicalAssessment(
+                    conversational_intent="REQUEST_APPOINTMENT",
+                    intent_category="direct_doctor_request",
+                    classification_confidence=0.92,
+                    next_workflow_action="book_appointment",
+                )
+
+        if curr_stage == "SAFETY_ASSESSMENT" and re.fullmatch(
+            r"\s*(?:no|nope|nah|none|nothing|negative|not\s+at\s+all|all\s+clear|no\s+(?:no\s+)?(?:emergency(?:\s+(?:things?|signs?|symptoms?))?|warning\s+signs?|red\s+flags?)|none\s+of\s+(?:those|them|these|that)|nothing\s+(?:is\s+there|like\s+that|at\s+all))\s*[.!?\s]*",
+            low_latest,
+        ):
+            return ClinicalAssessment(
+                conversational_intent="ANSWER_TO_FOLLOW_UP",
+                intent_category="primary_care" if "headache" in profile_block.lower() else "insufficient_information",
+                safety_warning_signs_cleared=True,
+                primary_care_appropriate=True,
+                primary_care_issue="Headache" if "headache" in profile_block.lower() else None,
+                classification_confidence=0.88,
+                next_workflow_action="route_primary_care",
             )
 
         # 1.2 Hypothetical / Historical / Negated red-flag mentions (MUST NOT mark active_symptoms)
@@ -871,7 +956,7 @@ class ScriptedChatModel:
         )
         direct_req = bool(
             re.search(
-                r"\b(cardiologist|neurologist|orthopedist|gastroenterologist|dermatologist|ophthalmologist|"
+                r"\b(cardiologists?|neurologists?|orthopedists?|gastroenterologists?|dermatologists?|ophthalmologists?|"
                 r"show\s+(?:me\s+)?(?:available\s+)?.*doctors?|available\s+.*doctors?|check\s+.*availability|"
                 r"want\s+to\s+see\s+a|need\s+a|schedule\s+a\s+.*consultation)\b",
                 low_latest,
