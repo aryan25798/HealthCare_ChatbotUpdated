@@ -499,6 +499,22 @@ class ScriptedChatModel:
 
         # 1.25 Explicit human staff request, doctor switch, or best-doctor booking when doctors are shown
         if re.search(
+            r"\b(internal\s+organ\s+bleeding|need\s+emergency|got\s+an?\s+accident|major\s+trauma)\b",
+            low_latest,
+        ):
+            return ClinicalAssessment(
+                conversational_intent="EMERGENCY_INDICATOR",
+                intent_category="emergency",
+                primary_complaint=latest,
+                active_symptoms=[latest],
+                emergency_escalation_required=True,
+                emergency_reason="Suspected Internal Bleeding / Acute Trauma Emergency",
+                urgency_level="emergency",
+                classification_confidence=0.98,
+                next_workflow_action="emergency_escalate",
+            )
+
+        if re.search(
             r"\b(speak\s+(?:with|to)\s+(?:hospital\s+)?(?:staff|reception|a\s+person|someone|human)|"
             r"human\s+review|hospital\s+receptionist|talk\s+to\s+staff)\b",
             low_latest,

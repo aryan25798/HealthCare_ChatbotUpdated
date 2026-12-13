@@ -488,3 +488,56 @@ async def test_booking_autofill_deflection_preserves_selected_doctor(test_app_co
     assert intake.get("full_name") == "Aryan"
     assert intake.get("age") == 18
     assert intake.get("appointment_date")
+
+
+@pytest.mark.asyncio
+async def test_llm_emergency_escalation_internal_bleeding_and_accident(test_app_context):
+    """LLM-recognized emergencies (internal organ bleeding, 'need emergency', accident) must reach EMERGENCY node."""
+    client = test_app_context["client"]
+
+    for msg in ("internal organ bleeding", "need emergency", "i got an accident"):
+        res = await client.post("/api/chat", json={"message": msg})
+        assert res.status_code == 200
+        b = res.json()
+        assert b["emergency_flag"] is True
+        assert b["care_disposition"] == "EMERGENCY"
+        assert b["workflow_stage"] == "EMERGENCY_ESCALATED"
+        assert b["response_type"] == "emergency"
+        assert b["doctors"] == []
+        assert "108" in b["reply"]
+
+
+@pytest.mark.asyncio
+async def test_live_llm_emergency_internal_bleeding_accident(mcp_servers, monkeypatch):
+    """Real configured LLM must escalate internal bleeding, 'need emergency', and accident to EMERGENCY node."""
+    from dotenv import load_dotenv
+
+    load_dotenv(override=False)
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or os.getenv("OPENAI_API_KEY")):
+        pytest.skip("Requires GEMINI_API_KEY or OPENAI_API_KEY environment variable")
+
+    monkeypatch.setenv("DATA_DIR", str(mcp_servers["data_dir"]))
+    monkeypatch.setenv("MCP_SPECIALIST_URL", mcp_servers["specialist_url"])
+    monkeypatch.setenv("MCP_GENERAL_URL", mcp_servers["general_url"])
+    monkeypatch.setenv("ADMIN_SECRET_KEY", ADMIN_TEST_KEY)
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "10000")
+
+    cfg = get_settings()
+    live_provider = DualLLMProvider.from_env()
+    app = create_app(settings=cfg, llm_provider_override=live_provider)
+
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as client:
+            sid: str | None = None
+            for msg in ("i am bleeding", "internal organ bleeding", "need emergency", "i got an accident"):
+                payload = {"message": msg} if sid is None else {"session_id": sid, "message": msg}
+                res = await client.post("/api/chat", json=payload)
+                assert res.status_code == 200
+                b = res.json()
+                sid = b["session_id"]
+                print(f"[LIVE EMERG] USER={msg!r} -> stage={b['workflow_stage']} emerg={b['emergency_flag']} disp={b['care_disposition']}")
+                if msg != "i am bleeding":
+                    assert b["emergency_flag"] is True
+                    assert b["workflow_stage"] == "EMERGENCY_ESCALATED"
+                    assert b["care_disposition"] == "EMERGENCY"
+                    assert b["response_type"] == "emergency"

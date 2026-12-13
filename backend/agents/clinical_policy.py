@@ -136,6 +136,7 @@ def evaluate_clinical_policy(
     missing_information: list[str] | None = None,
     clinical_uncertainties: list[str] | None = None,
     llm_emergency_flag: bool = False,
+    emergency_reason: str | None = None,
     requires_urgent_screening: bool = False,
     safety_screened: bool = False,
     safety_warning_signs_cleared: bool = False,
@@ -224,6 +225,24 @@ def evaluate_clinical_policy(
             emergency_category=emergency_cat,
             rationale=f"Approved emergency protocol criteria met ({emergency_cat}).",
             policy_override=override,
+        )
+
+    # 1B. Honor genuine LLM clinical emergency recognition unless it is a known non-emergency
+    # missing-red-flag combination (e.g., uncomplicated headache + fever awaiting screening).
+    is_uncomplicated_headache_fever = (
+        has_headache and has_fever and not has_meningitis_red and not has_thunderclap_onset
+    )
+    if (
+        llm_emergency_flag
+        and not is_uncomplicated_headache_fever
+        and (bool(active) or bool(emergency_reason and emergency_reason.strip()))
+    ):
+        llm_cat = (emergency_reason or "Urgent Clinical Emergency").strip()[:120]
+        return PolicyDecision(
+            disposition="EMERGENCY",
+            emergency_category=llm_cat,
+            rationale=f"LLM clinical emergency assessment confirmed ({llm_cat}).",
+            policy_override=None,
         )
 
     # 2. Prevent unsubstantiated LLM over-escalation when NO approved emergency criterion is active

@@ -64,7 +64,7 @@ RULES:
    - Hospital ops/clarification/post-doctor "what to do next?" -> `HOSPITAL_OPERATIONS`, `hospital_info`, `answer_question`, set `direct_question_to_answer`.
    - GP preference -> `general_physician` ONLY if explicitly requested. Rejecting specialist -> `reject_specialist`, `acknowledge_preference`.
    - `UNRELATED_QUERY` -> `domain_in_scope=False`, `out_of_scope`.
-3. SAFETY: `emergency_escalation_required=True` ONLY for red flags (chest pain+dyspnea, stroke signs, focal limb weakness, difficulty standing+fever, fainting, severe bleeding, self-harm, seizures, headache+fever+neck stiffness/confusion). Uncomplicated fever/headache -> `ask_followup`. Pain 9-10/10 (NOT fever temp 102) or vision changes -> `requires_urgent_safety_screening=True`. Denial ("no"/"none"/"no emergency things") -> `safety_warning_signs_cleared=True`.
+3. SAFETY: `emergency_escalation_required=True` + `emergency_reason` for ANY life-threatening emergency (chest pain+dyspnea, stroke signs, focal limb weakness, fainting, internal/heavy bleeding, major trauma/accident, poisoning, self-harm, seizures, headache+fever+neck stiffness/confusion, or explicit emergency request). Uncomplicated fever/headache -> `ask_followup`. Pain 9-10/10 (NOT temp 102) or vision changes -> `requires_urgent_safety_screening=True`. Denial ("no"/"none") -> `safety_warning_signs_cleared=True`.
 4. ROUTING: Bare symptom missing duration/temp/onset/severity -> `ask_followup` (clinical only). Brain/vision/migraine->`Neurology`; heart/palpitations->`Cardiology`; knee/joint/back/ortho->`Orthopedics`; GI/stomach->`Gastroenterology`; plastic/ENT/skin/eye->actual specialty name. Never diagnose."""
 
 
@@ -762,6 +762,7 @@ async def agent1_orchestrator_node(
         missing_information=assessment.missing_information,
         clinical_uncertainties=assessment.clinical_uncertainties,
         llm_emergency_flag=llm_emerg_flag,
+        emergency_reason=assessment.emergency_reason,
         requires_urgent_screening=_needs_urgent_safety_screening(
             assessment, merged_profile, chief_complaint, user_input
         ),

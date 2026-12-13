@@ -76,24 +76,28 @@ HospitalChatbot/
 ├── start_production.sh             # Container entrypoint supervising MCP1, MCP2, and Uvicorn
 ├── backend/
 │   ├── config.py                   # Immutable Settings dataclass loaded via python-dotenv (192 lines)
-│   ├── llm_provider.py             # Dual Gemini + OpenAI factory; temperature=0.0 for structured outputs (446 lines)
+│   ├── llm_provider.py             # Dual Gemini + OpenAI factory; max_retries=2, parsed=None guard (489 lines)
 │   ├── main.py                     # FastAPI app factory, lifespan, StreamSessionManager, SPA serving (253 lines)
 │   ├── mcp_client.py               # Async Streamable HTTP MCPClientManager w/ Semaphore(6) & transient retry (300 lines)
 │   ├── security.py                 # Admin key auth, trusted-proxy XFF guard, rate limits, PII redaction (173 lines)
+│   ├── knowledge/
+│   │   └── hospital_kb.py          # Grounded hospital KB retrieval (visiting hours, policies, KB-SURG-01, KB-FEVER-01) (340 lines)
 │   ├── agents/
-│   │   ├── state.py                # HospitalAgentState, ClinicalAssessment w/ fact separation, routing schemas (432 lines)
+│   │   ├── state.py                # HospitalAgentState, ClinicalAssessment (temp/weakness/pending Q&A), IntakeExtraction (506 lines)
 │   │   ├── emergency_gate.py       # Node 0: Pre-LLM clinical red-flag gate w/ negation/historical/hypothetical filter (231 lines)
-│   │   ├── domain_guard.py         # Layered domain restriction policy (human care vs veterinary/trivia/tech/adversarial) (359 lines)
-│   │   ├── clinical_policy.py      # Deterministic 4-level CareDisposition policy engine (297 lines)
-│   │   ├── agent1_orchestrator.py  # Node 1: Clinical NLU, policy gating, GP preference override & loop guard (1,503 lines)
+│   │   ├── domain_guard.py         # Security-focused domain guard (adversarial/vet/trivia + sanitize_patient_output) (298 lines)
+│   │   ├── clinical_policy.py      # Deterministic 4-level CareDisposition policy + Rules 3B/3C (fever/weakness) (412 lines)
+│   │   ├── permission_gateway.py   # Least-privilege MCP/tool authorization & cross-session IDOR guard (197 lines)
+│   │   ├── tools.py                # Scoped LangChain tools wrapping MCP & verified KB + weekday calendar math (703 lines)
+│   │   ├── agent1_orchestrator.py  # Node 1: LLM-native ClinicalAssessment, policy gating, surgical & fever context (2,022 lines)
 │   │   ├── agent2a_specialist.py   # Node 2A: Supported & multi-specialty router -> MCP Server 1 (268 lines)
 │   │   ├── agent2b_general.py      # Node 2B: General physician router -> MCP Server 2 (159 lines)
-│   │   ├── agent3_coordinator.py   # Node 3: Empathetic coordinator, denied-symptom memory, intake & booking (1,028 lines)
+│   │   ├── agent3_coordinator.py   # Node 3: History-aware concise coordinator, tool-augmented Q&A, intake & booking (1,903 lines)
 │   │   └── graph.py                # LangGraph StateGraph wiring + AsyncSqliteSaver (111 lines)
 │   ├── api/
 │   │   ├── schemas.py              # Pydantic v2 contracts incl. care_disposition & policy_rationale (208 lines)
 │   │   ├── stream_manager.py       # Bounded active SSE stream registry & generation cancellation locks (184 lines)
-│   │   ├── chat.py                 # POST /api/chat, /api/chat/stream (SSE), /stop, /status/{id}, /history/{id} (537 lines)
+│   │   ├── chat.py                 # POST /api/chat, /api/chat/stream (SSE), /stop, /status/{id}, /history/{id} (566 lines)
 │   │   ├── appointments.py         # GET /api/appointments/slots, POST /api/appointments/book (96 lines)
 │   │   └── admin.py                # Protected /api/admin/* CRUD, MCP sync, CSV export (682 lines)
 │   └── database/
@@ -124,7 +128,7 @@ HospitalChatbot/
 └── tests/
     ├── conftest.py                 # Real MCP1/MCP2 subprocesses + ScriptedChatModel + temp DATA_DIR
     ├── clinical_eval_dataset.json  # 23-scenario synthetic clinical evaluation dataset (pending physician sign-off)
-    └── test_01..test_20.py         # 88 automated unit, integration, clinical policy, scale & security tests
+    └── test_01..test_25.py         # 25 test modules (120 collected items): unit, clinical policy, tools, security, conciseness & live LLM E2E
 ```
 
 ### Feature Implementation Status Matrix
@@ -136,7 +140,9 @@ HospitalChatbot/
 | Strict Healthcare Domain Restriction | **Fully Implemented** | `backend/agents/domain_guard.py` + LLM `domain_in_scope` check rejecting veterinary, general trivia, programming, and prompt-injection requests |
 | Context-Aware Emergency Safety Gate | **Fully Implemented** | `backend/agents/emergency_gate.py` runs pre-LLM on 7 red-flag categories + `_is_non_active_mention()` filtering negated, historical & hypothetical mentions |
 | Deterministic 4-Level CareDisposition Policy Engine | **Implemented (Pending Clinical Sign-Off)** | `backend/agents/clinical_policy.py` (`CLINICAL_POLICY_VERSION = "aegis_clinical_policy_v1_pending_clinician_review"`) enforces `EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE` and blocks LLM over/under-escalation |
-| Context-Aware Intent, GP Preference & Loop Guard | **Fully Implemented** | `agent1_orchestrator.py` handles GP preference overrides (`REQUEST_GENERAL_PHYSICIAN`), `SAFETY_ASSESSMENT` screening, duplicate-message guards, and multi-turn `ClinicalAssessment` fact separation |
+| LLM-Native Intent, Surgical Clarification & Context Retention | **Fully Implemented** | Removed regex/keyword routing (`_SPECIALTY_SYNONYMS`, `_SYMPTOM_GROUPS`, `_is_continuation`); `ClinicalAssessment` & `IntakeExtraction` drive intent, surgical clarification (`KB-SURG-01`), `pending_requests`, fever/temp/weakness context, and booking autofill deflection (`refuses_or_asks_autofill`) |
+| Grounded Hospital Knowledge Base | **Fully Implemented** | `backend/knowledge/hospital_kb.py` (`KB-SURG-01`, `KB-FEVER-01` pending clinician sign-off, visiting hours, policies) + scoped `retrieve_hospital_knowledge` tool (`tools.py`) + `permission_gateway.py` |
+| Concise Coordinator & Live LLM Evaluation | **Fully Implemented** | `agent3_coordinator.py` passes conversation history (`_build_conversation_messages`), omits redundant 10-doctor markdown walls, and is verified by `test_25_clinical_context_conciseness_and_eval.py` (including live `openai/gpt-4o-mini` + MCP E2E) |
 | Multi-Specialty & Verified Discovery | **Fully Implemented** | `list_supported_specialties`, `search_specialists_by_specialties`, `list_supported_issues` MCP tools; unavailable specialties hand off to Care Desk instead of dumping GPs |
 | Live SSE Streaming & Generation Cancellation | **Fully Implemented** | `POST /api/chat/stream`, `POST /api/chat/stop`, `GET /api/chat/status/{session_id}` + `backend/api/stream_manager.py` |
 | 200-Doctor Idempotent Seeder & Hot-Reload | **Fully Implemented** | `scripts/seed_hospital_data.py` + `ExcelRosterStore` (`watchdog` + `st_mtime_ns` + corrupted-Excel last-known-good preservation) |
@@ -645,7 +651,10 @@ Let's trace **"I have been experiencing fever and body ache since yesterday."** 
 ### Additional Scenarios
 - **Emergency Symptoms:** Node 0 halts before any LLM/MCP call, logs `emergency_flag=True`, and renders crimson `EmergencyAlertCard`.
 - **Unmatched General Symptom:** MCP Server 2 returns `matched=False` -> Agent 2B sets `hop_count + 1` -> reroutes to Agent 1 -> Agent 1 reclassifies to `Specialised` -> Agent 2A queries MCP Server 1.
-- **Doctor Rejection (*"Show me other doctors"*):** `_is_continuation()` in Agent 1 detects the switch request and routes straight to Agent 3, which adds the rejected doctor to `rejected_doctors` and returns the remaining 24 (or 9) doctors without losing context.
+- **Doctor Rejection (*"Show me other doctors"*):** Agent 1's LLM (`ClinicalAssessment`) classifies `conversational_intent == "REQUEST_DIFFERENT_DOCTOR"` (`next_workflow_action == "switch_doctor"`) and routes to Agent 3, which adds the rejected doctor to `rejected_doctors` and returns the remaining 24 (or 9) doctors without losing context.
+- **Ambiguous Surgical Requests & Multi-Topic Continuity:** Asking *"I need a surgeon appointment."* triggers surgical body-part/condition clarification (`KB-SURG-01`), saves `"surgeon appointment"` in `pending_requests` if the patient pivots to another symptom (e.g. fever), and resolves `"knee surgery"` directly to `Orthopedics` (`MCP Server 1`).
+- **Fever, Temperature & Weakness Triage:** `ClinicalAssessment` extracts `temperature_value`, `temperature_unit`, and `weakness_type` (`generalized_fatigue`, `focal_limb`, `difficulty_standing_walking`, `unclear`), while `clinical_policy.py` (Rules 3B/3C) screens red flags once without repeating checklists and holds `URGENT_CLINICAL_ASSESSMENT` (same-day physician evaluation) for high fever (`>= 102°F`) with generalized weakness.
+- **Booking Deflection & Sample-Data Guard:** During active booking (`PATIENT_DETAILS_COLLECTION`), `IntakeExtraction.refuses_or_asks_autofill` handles requests like *"just fill with yourself"* or *"fill sample data"* via the LLM—explaining that personal registration details cannot be fabricated while keeping `selected_doctor` and saved intake fields intact.
 
 ---
 
@@ -747,15 +756,17 @@ sequenceDiagram
 #### `backend/main.py` (253 lines)
 - **Purpose:** FastAPI application factory `create_app()` validating `DualLLMProvider.from_env()` fail-fast, seeding data idempotently, initializing `DatabaseManager`, opening `AsyncSqliteSaver` via `AsyncExitStack`, attaching `StreamSessionManager`, and serving `/api/*` + `frontend/dist` SPA.
 
-### 18.3 `backend/agents/`
-- **`state.py` (432 lines):** Defines `HospitalAgentState(TypedDict)` and Pydantic schemas including `ClinicalAssessment` with explicit fact-separation fields (`active_symptoms`, `denied_symptoms`, `historical_symptoms`, `hypothetical_symptoms`, `symptom_onset`, `relevant_risk_factors`, `missing_information`, `clinical_uncertainties`), plus `IntentDecision`, `SpecialistDecision`, `GeneralIssueDecision`, and `IntakeExtraction`.
+### 18.3 `backend/agents/` & `backend/knowledge/`
+- **`state.py` (506 lines):** Defines `HospitalAgentState(TypedDict)` (including `pending_clinical_question`, `safety_questions_asked`, `safety_answers`, `pending_requests`) and Pydantic schemas including `ClinicalAssessment` (`temperature_value`, `temperature_unit`, `weakness_type`, `ambiguous_service_request`, `secondary_request_to_remember`, `answering_pending_question`, `next_workflow_action` incl. `"book_appointment"`) and `IntakeExtraction` (`refuses_or_asks_autofill`, `conversational_question`).
 - **`emergency_gate.py` (231 lines):** Node 0. `detect_emergency(text)` evaluates 7 compiled clinical red-flag categories and uses `_is_non_active_mention()` to suppress clause-level negations (`"no chest pain"`), historical mentions (`"10 years ago"`), and hypothetical questions (`"what if"`), while still catching dismissal attempts (e.g., ignoring chest pain). `build_emergency_state_update()` halts immediately with verified hospital helpline info.
-- **`domain_guard.py` (359 lines):** Enforces layered healthcare-only policy (`validate_domain()`, `is_veterinary_request()`, `build_out_of_scope_response()`, `validate_healthcare_response()`), blocking veterinary requests, trivia, coding, and adversarial prompts.
-- **`clinical_policy.py` (297 lines):** Deterministic clinical policy engine (`evaluate_clinical_policy() -> PolicyDecision`, version `aegis_clinical_policy_v1_pending_clinician_review`) returning 4-level `CareDisposition` (`EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE`) to block both LLM over-escalation (`downgraded_unsubstantiated_llm_emergency`) and under-escalation (`upgraded_missed_policy_emergency`).
-- **`agent1_orchestrator.py` (1,503 lines):** Node 1. Redacts PII, queries `ClinicalAssessment`, enforces `domain_guard`, validates every clinical assessment via `evaluate_clinical_policy()`, merges clinical context while pruning denied symptoms (`_merge_clinical_profile`), resets `emergency_flag` per turn, handles `REQUEST_GENERAL_PHYSICIAN` preference overrides, manages `SAFETY_ASSESSMENT`, guards against repeated duplicate doctor loops, and emits explicit `care_disposition` and `policy_rationale` across all routes.
+- **`domain_guard.py` (298 lines):** Enforces security-focused pre-LLM guardrails (`_ADVERSARIAL_PATTERNS`, `is_veterinary_request()`, `_PROGRAMMING_PATTERNS`, `_GENERAL_KNOWLEDGE_PATTERNS`, `sanitize_patient_output()`), while letting normal conversational messages pass through to Agent 1's LLM (`AMBIGUOUS`) instead of brittle keyword allowlists.
+- **`clinical_policy.py` (412 lines):** Deterministic clinical policy engine (`evaluate_clinical_policy() -> PolicyDecision`, version `aegis_clinical_policy_v1_pending_clinician_review`) returning 4-level `CareDisposition` (`EMERGENCY`, `URGENT_CLINICAL_ASSESSMENT`, `NEEDS_MORE_INFORMATION`, `ROUTINE_CARE`) including hyperpyrexia (`>= 105°F`), focal-weakness escalation, Rule `3B` (`weakness_characterization`), and Rule `3C` (`fever_red_flags` + `URGENT_CLINICAL_ASSESSMENT`).
+- **`agent1_orchestrator.py` (2,022 lines):** Node 1. Redacts PII, queries `ClinicalAssessment` with 14-turn history + pending Q&A context, validates via `evaluate_clinical_policy()`, reconciles temperature vs pain severity (`_reconcile_temp_and_weakness`), routes LLM-classified booking/switch/clarification/specialist/GP intents without regex/keyword classifiers, enforces anti-replay guards, and fails honestly to `HANDOFF_REQUIRED` on permanent LLM error.
 - **`agent2a_specialist.py` (268 lines):** Node 2A. Queries MCP Server 1 (`get_specialists_and_guidance` or `search_specialists_by_specialties` for multi-specialty needs), setting `fallback_triggered=True` on unreachable MCP or missing data.
 - **`agent2b_general.py` (159 lines):** Node 2B. Queries `mcp_client.get_general_physicians()`, increments `hop_count`, and reroutes cleanly on miss (`hop_count <= 2`).
-- **`agent3_coordinator.py` (1,028 lines):** Node 3. Enforces `denied_note` (never assuming denied symptoms or re-asking them), renders non-diagnostic care-coordination guidance, handles direct hospital Q&A, doctor switching, 5-field intake validation, booking via `crud.book_appointment()`, and `sanitize_patient_output()`.
+- **`agent3_coordinator.py` (1,903 lines):** Node 3. Passes full conversation history (`_build_conversation_messages`) + concise style rules (`_CONCISE_STYLE_RULES`) across coordinator branches, runs tool-augmented Q&A (`tools.py`), handles `IntakeExtraction` (including `refuses_or_asks_autofill` deflection without dropping `selected_doctor`), avoids duplicating 10-doctor/guidance markdown walls, books via `crud.book_appointment()`, and runs `sanitize_patient_output()`.
+- **`tools.py` (703 lines) & `permission_gateway.py` (197 lines):** Least-privilege scoped LangChain tools wrapping MCP lookups, hospital KB retrieval, and `APT-` appointment actions with deterministic weekday/date arithmetic and cross-session IDOR protection.
+- **`backend/knowledge/hospital_kb.py` (340 lines):** Grounded hospital knowledge documents (`KB-SURG-01`, `KB-FEVER-01` pending clinician sign-off, visiting hours, policies).
 - **`graph.py` (111 lines):** Wires `StateGraph(HospitalAgentState)` with `START -> emergency_gate` and 3 conditional routers (`_route_after_emergency`, `_route_after_agent1`, `_route_after_agent2b`).
 
 ### 18.4 `backend/database/`
@@ -779,7 +790,7 @@ sequenceDiagram
 - **`frontend/src/api/client.ts` & `types/index.ts`:** Typed HTTP + SSE client with stream cancellation (`/api/chat/stop`).
 - **`frontend/src/components/ui/*` (11 files)** & **`frontend/src/components/patient/*` (15 files):** Include `AtmosphericBackground.tsx`, `PatientHeader.tsx`, `WelcomeView.tsx`, `ConversationFeed.tsx`, `ChatComposer.tsx`, `ContextualCarePanel.tsx`, and `GuidedBookingFlow.tsx`.
 - **`frontend/src/components/admin/*` (7 files):** Protected Super-Admin Portal (`/admin`).
-- **`tests/conftest.py`, `tests/clinical_eval_dataset.json` (217 lines), & `tests/test_01..test_20.py` (20 test modules, 88 automated tests):** Cover emergencies + negation filtering (`test_01`, `test_20`), MCP isolation/scale (`test_02`–`test_05`, `test_17`), concurrency (`test_07`, `test_17`), admin CRUD & security (`test_08`, `test_16`), LLM failover (`test_09`), SSE/cancellation (`test_10`, `test_14`), domain restriction (`test_11`), intake/triage/GP overrides/loop fixes (`test_12`, `test_13`, `test_15`, `test_19`), token/load benchmarks (`test_18`), and the 23-scenario synthetic clinical policy evaluation (`test_20`).
+- **`tests/conftest.py`, `tests/clinical_eval_dataset.json` (217 lines), & `tests/test_01..test_25.py` (25 test modules, 120 collected tests):** Cover emergencies + negation filtering (`test_01`, `test_20`), MCP isolation/scale (`test_02`–`test_05`, `test_17`), concurrency (`test_07`, `test_17`), admin CRUD & security (`test_08`, `test_16`), LLM failover (`test_09`), SSE/cancellation (`test_10`, `test_14`), domain restriction (`test_11`), intake/triage/GP overrides/loop fixes (`test_12`, `test_13`, `test_15`, `test_19`), token/load benchmarks (`test_18`), clinical policy & booking/tool/date workflows (`test_20`–`test_24`), and multi-turn context, surgical clarification, fever/weakness triage, booking autofill deflection, conciseness KPIs, & live OpenAI/Gemini integration (`test_25`).
 
 ---
 
@@ -936,7 +947,7 @@ Each question includes a **Beginner Explanation**, **Interview-Ready Answer**, *
 27. **Q27:** What happens if neither `GEMINI_API_KEY` nor `OPENAI_API_KEY` is set? **A:** `resolve_provider_specs()` raises `LLMConfigurationError` at startup.
 28. **Q28:** Why do we call `.with_structured_output(schema, include_raw=True)`? **A:** Gives both the parsed Pydantic object and the raw `AIMessage` containing token `usage_metadata`.
 29. **Q29:** What is `add_messages` in `HospitalAgentState`? **A:** A LangGraph reducer that appends new `HumanMessage`/`AIMessage` objects instead of replacing the list.
-30. **Q30:** How does `Agent 1` handle *"I don't want Dr. X, show other doctors"*? **A:** `_is_continuation()` detects switch keywords while `retrieved_doctors` is non-empty and routes straight to `agent3_coordinator`.
+30. **Q30:** How does `Agent 1` handle *"I don't want Dr. X, show other doctors"*? **A:** `ClinicalAssessment` classifies `conversational_intent == "REQUEST_DIFFERENT_DOCTOR"` (`next_workflow_action == "switch_doctor"`) with `retrieved_doctors` present and routes to `agent3_coordinator`, which updates `rejected_doctors` and returns the remaining roster.
 31. **Q31–Q40 (MCP):** *What is `FastMCP(..., stateless_http=True, json_response=True)`?* Disables stateful SSE session IDs per call so independent HTTP requests never fail with expired session errors. *How many tools are on Server 1 vs Server 2?* 8 and 6 (14 total). *What sheet name is required in Excel?* `General_Issue_Doctor_Mapping`. *What happens if an admin adds a new issue like `Mild Rash` via MCP 2?* `ExcelRosterStore.add_physician` writes atomically and reloads `_rows`, and `_match_issue` immediately matches it via live substring lookup.
 32. **Q41–Q55 (Booking & DB):** *What is `CLINIC_SLOTS`?* 14 half-hour slots (`09:00`–`12:30`, `14:00`–`16:30`). *How does `get_available_slots` work?* Queries active `appointments` (`Scheduled`, `Rescheduled`) and marks matching times `available: False`. *What does `APT-YYYYMMDD-XXXXXX` represent?* Unique appointment primary key generated in `crud.py`. *What happens if 5 users book the same slot simultaneously?* `uq_active_doctor_slot` allows 1 `201 Created` and raises `SlotConflictError` (`409 Conflict`) for the other 4.
 33. **Q56–Q75 (Frontend & SSE):** *How does `api.streamChat` parse SSE?* Uses `fetch` + `response.body.getReader()` + `TextDecoder`, splitting on `\n\n` and dispatching `status`, `token`, `metadata`, `error`. *How does refresh recovery work?* `usePatientSession` stores `session_id` in `localStorage` and calls `GET /api/chat/history/{session_id}` on mount. *How does `ThemeProvider` avoid dark-mode flash?* An inline `<script>` in `frontend/index.html` applies `.dark` to `<html>` before React mounts. *How does `GuidedBookingFlow` handle 409?* Catches `ApiError(409)`, displays the message, jumps back to Stage 4, and reloads `/api/appointments/slots`.
@@ -976,7 +987,7 @@ Each question includes a **Beginner Explanation**, **Interview-Ready Answer**, *
 - **3 Local Services:** MCP1 (`:8001/mcp` SQL, 10 tools) + MCP2 (`:8002/mcp` Excel, 7 tools) + FastAPI (`:8000` API + React SPA).
 - **5 LangGraph Nodes + 2 Guards:** `emergency_gate` (negation-aware deterministic gate) -> `agent1_orchestrator` (`domain_guard` + `evaluate_clinical_policy`) -> `agent2a_specialist` / `agent2b_general` -> `agent3_coordinator`.
 - **3 SQLite Files + 1 Excel File:** `specialists.db` (MCP1), `general_physicians.xlsx` (MCP2), `hospital_ops.db` (FastAPI/Admin), `langgraph_checkpoints.db` (LangGraph).
-- **Safety Invariants:** Pre-LLM negation-aware emergency gate, healthcare-only `domain_guard`, 4-level `CareDisposition` (`clinical_policy.py`), `hop_count <= 2`, AST-enforced MCP isolation, zero doctor fabrication, `uq_active_doctor_slot` double-booking lock, `redact_pii`, `88` passing tests (`test_01`–`test_20`).
+- **Safety Invariants:** Pre-LLM negation-aware emergency gate, security-focused `domain_guard`, 4-level `CareDisposition` (`clinical_policy.py`), `hop_count <= 2`, AST-enforced MCP isolation, zero doctor fabrication, `uq_active_doctor_slot` double-booking lock, `redact_pii`, `120` collected tests across `test_01`–`test_25`.
 
 ---
 
@@ -1017,4 +1028,5 @@ Each question includes a **Beginner Explanation**, **Interview-Ready Answer**, *
 | `scripts/seed_hospital_data.py` | Chapters 4, 18.6, 19 |
 | `frontend/src/*`, `frontend/public/*`, `frontend/e2e/smoke.spec.ts`, `frontend/playwright.config.ts` | Chapters 15, 16, 17, 18.7 |
 | `Dockerfile`, `start_production.sh`, `render.yaml`, `README.md` | Chapters 19, 20 |
-| `tests/conftest.py`, `tests/clinical_eval_dataset.json`, `tests/test_01..test_20.py` | Chapters 12, 18.7, 22, 24 |
+| `backend/knowledge/hospital_kb.py` | Chapters 18.3, 22, Inventory |
+| `tests/conftest.py`, `tests/clinical_eval_dataset.json`, `tests/test_01..test_25.py` | Chapters 12, 18.7, 22, 24 |
