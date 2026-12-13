@@ -17,6 +17,7 @@ from backend.agents.tools import (
     build_patient_tools,
     parse_relative_or_natural_date,
     run_tool_augmented_turn,
+    select_scoped_tools,
 )
 from backend.config import get_settings
 from backend.database import crud
@@ -741,23 +742,15 @@ async def agent3_coordinator_node(
                 "patient_phone": intake.get("phone"),
             },
         )
-        scoped_tools = [
-            t
-            for t in all_tools
-            if t.name
-            in {
-                "retrieve_hospital_knowledge",
-                "list_hospital_departments",
-                "check_doctor_availability",
-                "get_appointment_details",
-                "reschedule_patient_appointment",
-                "cancel_patient_appointment",
-                "escalate_to_human_staff",
-            }
-        ]
+        task_scope, scoped_tools = select_scoped_tools(
+            all_tools,
+            user_input=user_input,
+            has_active_appointment=bool(state.get("appointment_id")),
+        )
         tool_sys = (
             f"You are the Hospital Care Coordinator at {settings.hospital_name}.\n"
             f"Patient Clinical Context: {ctx_line}\n"
+            f"Active Least-Privilege Scope: {task_scope}\n"
             f"Question / Request: {redact_pii(str(topic))}\n\n"
             "INSTRUCTIONS:\n"
             "- Call `retrieve_hospital_knowledge` whenever the patient asks about visiting hours, address, phone numbers, "
@@ -891,22 +884,14 @@ async def agent3_coordinator_node(
                     "patient_phone": intake.get("phone"),
                 },
             )
-            scoped_tools_2 = [
-                t
-                for t in all_tools_2
-                if t.name
-                in {
-                    "retrieve_hospital_knowledge",
-                    "list_hospital_departments",
-                    "check_doctor_availability",
-                    "get_appointment_details",
-                    "reschedule_patient_appointment",
-                    "cancel_patient_appointment",
-                    "escalate_to_human_staff",
-                }
-            ]
+            task_scope_2, scoped_tools_2 = select_scoped_tools(
+                all_tools_2,
+                user_input=user_input,
+                has_active_appointment=bool(state.get("appointment_id")),
+            )
             tool_sys_2 = (
                 f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
+                f"Active Least-Privilege Scope: {task_scope_2}\n"
                 "Answer ONLY hospital-related inquiries using the provided authorized tools.\n"
                 "- Use `retrieve_hospital_knowledge` for visiting hours, location, Care Desk/Emergency phones, policies, or FAQs.\n"
                 "- Use `list_hospital_departments` when asked what departments/services are available.\n"
@@ -1534,6 +1519,7 @@ async def agent3_coordinator_node(
             async with db_manager.session_factory() as session:
                 _, appointment = await crud.book_appointment(
                     session,
+                    idempotent=True,
                     full_name=intake["full_name"],
                     age=int(intake["age"]),
                     gender=intake["gender"],

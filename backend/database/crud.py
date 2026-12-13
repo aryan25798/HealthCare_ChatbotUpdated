@@ -252,6 +252,7 @@ async def book_appointment(
     patient_id: str | None = None,
     status: str = "Scheduled",
     enforce_window: bool = True,
+    idempotent: bool = False,
 ) -> tuple[Patient, Appointment]:
     """Transactionally persist Patient + Appointment with DB-level double-booking protection."""
     if care_type not in VALID_CARE_TYPES:
@@ -283,6 +284,24 @@ async def book_appointment(
                 blood_group=blood_group,
                 emergency_contact=emergency_contact,
             )
+
+        # Idempotent retry guard when explicitly requested (e.g., conversational chat retries)
+        if idempotent:
+            existing_same = (
+                await session.execute(
+                    select(Appointment).where(
+                        and_(
+                            Appointment.patient_id == patient.patient_id,
+                            func.lower(Appointment.doctor_name) == clean_doctor.lower(),
+                            Appointment.appointment_date == d,
+                            Appointment.appointment_time == t,
+                            Appointment.status.in_(("Scheduled", "Rescheduled")),
+                        )
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_same is not None:
+                return (patient, existing_same)
 
         appointment = Appointment(
             appointment_id=generate_appointment_id(),

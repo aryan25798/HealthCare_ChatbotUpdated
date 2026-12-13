@@ -39,10 +39,19 @@ _MONTH_MAP: dict[str, int] = {
 }
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _APPT_ID_RE = re.compile(r"^APT-[A-Z0-9-]{6,24}$")
+_WORD_NUMBERS: dict[str, int] = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+    "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+}
+_WEEKDAY_MAP: dict[str, int] = {
+    "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1, "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3, "thur": 3, "thurs": 3, "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
+}
 
 
 def parse_relative_or_natural_date(text: str) -> str | None:
-    """Resolve ISO dates, natural dates ('20 December'), or relative offsets ('3 days later', 'tomorrow')."""
+    """Resolve ISO dates, natural dates ('20 December'), weekdays ('next Wednesday'), or offsets ('3 days later', 'tomorrow')."""
     if not text:
         return None
     iso_m = _ISO_DATE_RE.search(text)
@@ -61,21 +70,38 @@ def parse_relative_or_natural_date(text: str) -> str | None:
     if re.search(r"\bnext\s+week\b", low):
         return (today + timedelta(days=7)).isoformat()
 
+    wd_m = re.search(
+        r"\b(?:(?:this|next|coming|on)\s+)?(monday|mon|tuesday|tues?|wednesday|wed|"
+        r"thursday|thurs?|thur|friday|fri|saturday|sat|sunday|sun)\b",
+        low,
+    )
+    if wd_m:
+        target_wd = _WEEKDAY_MAP.get(wd_m.group(1))
+        if target_wd is not None:
+            days_ahead = (target_wd - today.weekday()) % 7 or 7
+            return (today + timedelta(days=days_ahead)).isoformat()
+
     rel_days = re.search(
-        r"\b(?:in\s+|after\s+)?(\d{1,2})\s+days?(?:\s+later|\s+from\s+(?:today|now))?\b",
+        r"\b(?:in\s+|after\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen)\s+days?(?:\s+later|\s+from\s+(?:today|now))?\b",
         low,
     )
     if rel_days and (
-        "later" in low or "in " in low or "after" in low or "from" in low or re.fullmatch(r"\s*\d{1,2}\s+days?\s*", low)
+        "later" in low or "in " in low or "after" in low or "from" in low or re.fullmatch(r"\s*(?:\d{1,2}|[a-z]+)\s+days?\s*", low)
     ):
-        return (today + timedelta(days=int(rel_days.group(1)))).isoformat()
+        raw_num = rel_days.group(1)
+        offset = _WORD_NUMBERS.get(raw_num, int(raw_num) if raw_num.isdigit() else 0)
+        if offset > 0:
+            return (today + timedelta(days=offset)).isoformat()
 
     rel_weeks = re.search(
-        r"\b(?:in\s+|after\s+)?(\d{1,2})\s+weeks?(?:\s+later)?\b",
+        r"\b(?:in\s+|after\s+)?(\d{1,2}|one|two|three|four)\s+weeks?(?:\s+later)?\b",
         low,
     )
     if rel_weeks:
-        return (today + timedelta(days=7 * int(rel_weeks.group(1)))).isoformat()
+        raw_w = rel_weeks.group(1)
+        w_offset = _WORD_NUMBERS.get(raw_w, int(raw_w) if raw_w.isdigit() else 0)
+        if w_offset > 0:
+            return (today + timedelta(days=7 * w_offset)).isoformat()
 
     m1 = re.search(
         r"\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b",
@@ -540,6 +566,41 @@ def build_patient_tools(
             args_schema=_EscalateInput,
         ),
     ]
+
+
+_SCOPE_APPT_RE = re.compile(r"\bAPT-[A-Z0-9-]{6,24}\b", re.I)
+_SCOPE_APPT_ACT_RE = re.compile(r"\b(reschedule|cancel|appointment\s+details|my\s+appointment|booking\s+status)\b", re.I)
+_SCOPE_DEPT_RE = re.compile(r"\b(departments?|what\s+services|services\s+available|specialties\s+(?:available|offered))\b", re.I)
+_SCOPE_AVAIL_RE = re.compile(r"\b(available\s+slots?|open\s+slots?|slot\s+availability|slots?\s+(?:for|on)|free\s+on)\b", re.I)
+
+
+def select_scoped_tools(
+    all_tools: list[StructuredTool],
+    *,
+    user_input: str,
+    has_active_appointment: bool = False,
+) -> tuple[str, list[StructuredTool]]:
+    """Apply least-privilege contextual filtering so the LLM only sees tools needed for the current task."""
+    text = (user_input or "").strip()
+    if _SCOPE_APPT_RE.search(text) or (has_active_appointment and _SCOPE_APPT_ACT_RE.search(text)):
+        scope = "appointment_management"
+        allowed = {
+            "get_appointment_details",
+            "reschedule_patient_appointment",
+            "cancel_patient_appointment",
+            "check_doctor_availability",
+        }
+    elif _SCOPE_DEPT_RE.search(text):
+        scope = "department_discovery"
+        allowed = {"list_hospital_departments", "retrieve_hospital_knowledge"}
+    elif _SCOPE_AVAIL_RE.search(text):
+        scope = "availability_check"
+        allowed = {"check_doctor_availability", "retrieve_hospital_knowledge"}
+    else:
+        scope = "hospital_knowledge_only"
+        allowed = {"retrieve_hospital_knowledge", "escalate_to_human_staff"}
+
+    return (scope, [t for t in all_tools if t.name in allowed])
 
 
 async def run_tool_augmented_turn(
