@@ -358,7 +358,9 @@ class ScriptedChatModel:
             return GeneralIssueDecision(issue_query=text)
 
         if schema is IntakeExtraction:
-            return IntakeExtraction()
+            from backend.agents.agent3_coordinator import _regex_fallback_intake
+
+            return _regex_fallback_intake(text, [])
 
         raise ValueError(f"Unsupported schema: {schema}")
 

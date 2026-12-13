@@ -29,8 +29,12 @@ from backend.security import redact_pii
 _EMAIL_FIND_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _DATE_FIND_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _TIME_FIND_RE = re.compile(r"\b([01]?\d|2[0-3]):([0-5]\d)\b")
-_AGE_FIND_RE = re.compile(r"\b(?:age\s*[:=]?\s*|i\s*am\s*|aged\s+)(\d{1,3})\b", re.I)
+_AGE_FIND_RE = re.compile(r"\b(?:age\s*(?:is\s*|[:=]\s*)?|i\s*am\s*|aged\s+)(\d{1,3})\b", re.I)
 _PHONE_FIND_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s\-()]{7,14}\d)(?!\d)")
+_LABELED_PHONE_RE = re.compile(
+    r"\bphone\s*(?:no\.?|number)?\s*(?:is\s*|[:=]\s*)(\+?\d[\d\s\-()]{0,16}\d|\d{1,7})\b",
+    re.I,
+)
 
 TokenCallback = Callable[[str], Awaitable[None]]
 StatusCallback = Callable[[str, str], Awaitable[None]]
@@ -172,23 +176,29 @@ def _regex_fallback_intake(
     wants_cancel = bool(_CANCEL_BOOKING_FIND_RE.search(text))
 
     phone_val = None
-    for pm in _PHONE_FIND_RE.finditer(text):
-        candidate = pm.group(0).strip()
-        if parsed_date and candidate == parsed_date:
-            continue
-        digits = re.sub(r"\D", "", candidate)
-        if 8 <= len(digits) <= 15:
-            phone_val = candidate
-            break
+    labeled_pm = _LABELED_PHONE_RE.search(text)
+    if labeled_pm:
+        phone_val = " ".join(labeled_pm.group(1).split())
+    else:
+        for pm in _PHONE_FIND_RE.finditer(text):
+            candidate = pm.group(0).strip()
+            if parsed_date and candidate == parsed_date:
+                continue
+            digits = re.sub(r"\D", "", candidate)
+            if 8 <= len(digits) <= 15:
+                phone_val = candidate
+                break
 
     gender_val = None
-    gm = re.search(r"\b(male|female|non-binary|other)\b", text, re.I)
+    gm = re.search(r"\b(?:gender\s*(?:is\s*|[:=]\s*)?)?(male|female|non-binary|other)\b", text, re.I)
     if gm:
         gender_val = gm.group(1).capitalize()
 
     name_val = None
     nm = re.search(
-        r"(?:my\s+name\s+is|patient\s+name\s*[:=]?|name\s*[:=])\s*([A-Za-z][A-Za-z\s.'-]{1,60}?)(?=,|\.|;|\bage\b|\bphone\b|\bemail\b|$)",
+        r"(?:my\s+name\s+is|patient\s+name\s*(?:is\s*|[:=]\s*)?|name\s*(?:is\s*|[:=]\s*))\s*"
+        r"([A-Za-z][A-Za-z\s.'-]{1,60}?)"
+        r"(?=,|\.|;|\b(?:and|my|age|gender|sex|phone|mobile|contact|email|e-mail|preferred|date|time|tim)\b|$)",
         text,
         re.I,
     )
@@ -982,23 +992,32 @@ async def agent3_coordinator_node(
         extracted, ext_fields_regex, regex_err = _apply_pending_field_extraction(
             user_input, pending_field, extracted
         )
+        word_count = len(user_input.split())
+        is_concise_single_reply = (
+            word_count <= 4
+            and bool(pending_field)
+            and (bool(ext_fields_regex) or bool(regex_err))
+        )
         need_llm_intake = (
             not extracted.wants_doctor_switch
             and not extracted.wants_cancel_booking
             and not extracted.wants_best_doctor
-            and not (pending_field and (ext_fields_regex or regex_err))
-            and not (extracted.full_name and extracted.phone and extracted.email)
+            and not is_concise_single_reply
         )
+        intake_telemetry: dict[str, Any] = {}
         if need_llm_intake:
             try:
+                today_iso = crud._hospital_today().isoformat()
                 struct_prompt = [
                     SystemMessage(
                         content=(
                             "Extract any doctor switch request, best-doctor request, cancel-booking request, "
-                            "rejected doctor names, selected doctor name "
-                            "(must match one of the provided doctors), or patient intake details "
-                            "(full_name, age, gender, phone, email, appointment_date YYYY-MM-DD, "
-                            "appointment_time HH:MM, confirm_booking). "
+                            "rejected doctor names, selected doctor name (must match one of the provided doctors), "
+                            "and ALL patient intake details mentioned anywhere in the message: "
+                            "full_name (only the person's name, never trailing words like 'and my'), "
+                            "age (integer 0-120), gender (Male/Female/Other), phone (exact digits/string as given, even if short), "
+                            f"email, appointment_date (YYYY-MM-DD resolved from today={today_iso}, e.g. 'tomorrow' or '3 days later'), "
+                            "appointment_time (HH:MM 24h format, e.g. 'tim 10 am' -> '10:00'), confirm_booking. "
                             f"Pending question field: {pending_field or 'none'}. "
                             f"Available doctors: {', '.join(d['doctor_name'] for d in retrieved_doctors[:25])}"
                         )
@@ -1009,31 +1028,50 @@ async def agent3_coordinator_node(
                     IntakeExtraction, struct_prompt
                 )
                 llm_ext: IntakeExtraction = res.value
-                extracted = IntakeExtraction(
-                    wants_doctor_switch=extracted.wants_doctor_switch
-                    or llm_ext.wants_doctor_switch,
-                    wants_best_doctor=extracted.wants_best_doctor
-                    or llm_ext.wants_best_doctor,
-                    wants_cancel_booking=extracted.wants_cancel_booking
-                    or llm_ext.wants_cancel_booking,
-                    rejected_doctor_names=extracted.rejected_doctor_names
-                    or llm_ext.rejected_doctor_names,
-                    selected_doctor=extracted.selected_doctor
-                    or llm_ext.selected_doctor,
-                    full_name=extracted.full_name or llm_ext.full_name,
-                    age=extracted.age if extracted.age is not None else llm_ext.age,
-                    gender=extracted.gender or llm_ext.gender,
-                    phone=extracted.phone or llm_ext.phone,
-                    email=extracted.email or llm_ext.email,
-                    appointment_date=extracted.appointment_date
-                    or llm_ext.appointment_date,
-                    appointment_time=extracted.appointment_time
-                    or llm_ext.appointment_time,
-                    blood_group=extracted.blood_group or llm_ext.blood_group,
-                    emergency_contact=extracted.emergency_contact
-                    or llm_ext.emergency_contact,
-                    confirm_booking=extracted.confirm_booking or llm_ext.confirm_booking,
+                intake_telemetry = {
+                    "llm_provider": res.llm_provider,
+                    "llm_model": res.llm_model,
+                    "prompt_tokens": int(state.get("prompt_tokens") or 0) + res.prompt_tokens,
+                    "completion_tokens": int(state.get("completion_tokens") or 0) + res.completion_tokens,
+                    "total_tokens": int(state.get("total_tokens") or 0) + res.total_tokens,
+                    "estimated_cost_usd": round(
+                        float(state.get("estimated_cost_usd") or 0.0) + res.estimated_cost_usd,
+                        6,
+                    ),
+                    "latency_ms": int(state.get("latency_ms") or 0) + res.latency_ms,
+                }
+                llm_date = (
+                    parse_relative_or_natural_date(llm_ext.appointment_date)
+                    or llm_ext.appointment_date
+                    if llm_ext.appointment_date
+                    else None
                 )
+                llm_time = (
+                    _parse_natural_time(llm_ext.appointment_time)
+                    or llm_ext.appointment_time
+                    if llm_ext.appointment_time
+                    else None
+                )
+                # LLM extraction takes precedence over regex on natural-language / multi-field messages
+                extracted = IntakeExtraction(
+                    wants_doctor_switch=llm_ext.wants_doctor_switch or extracted.wants_doctor_switch,
+                    wants_best_doctor=llm_ext.wants_best_doctor or extracted.wants_best_doctor,
+                    wants_cancel_booking=llm_ext.wants_cancel_booking or extracted.wants_cancel_booking,
+                    rejected_doctor_names=llm_ext.rejected_doctor_names or extracted.rejected_doctor_names,
+                    selected_doctor=llm_ext.selected_doctor or extracted.selected_doctor,
+                    full_name=llm_ext.full_name or extracted.full_name,
+                    age=llm_ext.age if llm_ext.age is not None else extracted.age,
+                    gender=llm_ext.gender or extracted.gender,
+                    phone=llm_ext.phone or extracted.phone,
+                    email=llm_ext.email or extracted.email,
+                    appointment_date=llm_date or extracted.appointment_date,
+                    appointment_time=llm_time or extracted.appointment_time,
+                    blood_group=llm_ext.blood_group or extracted.blood_group,
+                    emergency_contact=llm_ext.emergency_contact or extracted.emergency_contact,
+                    confirm_booking=llm_ext.confirm_booking or extracted.confirm_booking,
+                )
+                if regex_err and llm_ext.full_name:
+                    regex_err = None
             except Exception:
                 pass
 
@@ -1290,6 +1328,25 @@ async def agent3_coordinator_node(
                 except ValueError:
                     pass
 
+            saved_summary_line = ""
+            if len(saved_now) >= 2:
+                label_map = {
+                    "full_name": ("Name", intake.get("full_name")),
+                    "age": ("Age", intake.get("age")),
+                    "gender": ("Gender", intake.get("gender")),
+                    "phone": ("Phone", intake.get("phone")),
+                    "email": ("Email", intake.get("email")),
+                    "appointment_date": ("Date", intake.get("appointment_date")),
+                    "appointment_time": ("Time", intake.get("appointment_time")),
+                }
+                parts = [
+                    f"{label_map[k][0]}: {label_map[k][1]}"
+                    for k in saved_now
+                    if k in label_map and label_map[k][1] is not None
+                ]
+                if parts:
+                    saved_summary_line = f"Got it — I have recorded {', '.join(parts)}.\n\n"
+
             err_prefix = (
                 "Notice: " + " ".join(validation_notes) + "\n\n"
                 if validation_notes
@@ -1297,7 +1354,7 @@ async def agent3_coordinator_node(
             )
             remaining_line = "\n- ".join(missing)
             reply = sanitize_patient_output(
-                f"{best_doc_note}{err_prefix}{next_question or ''}"
+                f"{best_doc_note}{saved_summary_line}{err_prefix}{next_question or ''}"
                 f"{slot_hint}\n\n"
                 f"Remaining required details:\n- {remaining_line}\n\n"
                 "You can answer one question at a time, send multiple details together, "
@@ -1320,6 +1377,7 @@ async def agent3_coordinator_node(
                 "final_response": reply,
                 "agent_route": "agent3_intake_prompt",
                 "messages": [AIMessage(content=reply)],
+                **intake_telemetry,
             }
 
         # All 5 requirements present -> protect transaction and persist
@@ -1376,6 +1434,7 @@ async def agent3_coordinator_node(
                 "final_response": reply,
                 "agent_route": "agent3_booking_confirmed",
                 "messages": [AIMessage(content=reply)],
+                **intake_telemetry,
             }
         except crud.SlotConflictError as exc:
             intake.pop("appointment_time", None)

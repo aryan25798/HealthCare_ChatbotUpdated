@@ -155,3 +155,41 @@ async def test_department_list_tool_queries_live_mcp_servers(test_app_context):
     assert "Cardiology" in body["reply"]
     assert "Orthopedics" in body["reply"]
     assert body["doctors"] == []
+
+
+@pytest.mark.asyncio
+async def test_multi_field_natural_intake_uses_llm_and_flags_invalid_phone(test_app_context):
+    """Exact regression: multi-field natural message must NOT grab 'aryan and my' or skip LLM extraction."""
+    client: AsyncClient = test_app_context["client"]
+    tomorrow = (_hospital_today() + timedelta(days=1)).isoformat()
+
+    r0 = await client.post("/api/chat", json={"message": "I have mild fatigue for 2 days"})
+    assert r0.status_code == 200
+    sid = r0.json()["session_id"]
+
+    await client.post("/api/chat", json={"session_id": sid, "message": "book with the best one"})
+
+    r_multi = await client.post(
+        "/api/chat",
+        json={
+            "session_id": sid,
+            "message": "my name is aryan and my age is 23 gender is male phone no is 123 and email is a@gmail.com preferred date is tomorrow and tim 10 am",
+        },
+    )
+    assert r_multi.status_code == 200
+    bm = r_multi.json()
+    assert "aryan and my" not in bm["reply"].lower()
+    assert bm["pending_field"] == "PHONE"
+    assert "8 to 15 digits" in bm["reply"]
+    assert bm["total_tokens"] > 0
+
+    r_phone = await client.post(
+        "/api/chat",
+        json={"session_id": sid, "message": "+919876543210"},
+    )
+    assert r_phone.status_code == 200
+    bf = r_phone.json()
+    assert bf["booking_confirmed"] is True
+    assert tomorrow in bf["reply"]
+    assert "10:00" in bf["reply"]
+    assert "- **Patient:** aryan" in bf["reply"].lower() or "- **patient:** aryan" in bf["reply"].lower()
