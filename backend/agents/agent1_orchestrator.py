@@ -632,8 +632,13 @@ async def agent1_orchestrator_node(
         supported_specialties=", ".join(supported_specialties),
         supported_issues=", ".join(supported_issues) if supported_issues else "Fever, Headache, Common Cold, Cough, Sore Throat, Body Ache, Seasonal Flu, Mild Gastritis / Acidity, Fatigue, Allergic Rhinitis",
     )
+    prompt_stage_label = (
+        "INITIAL (previous turn was out-of-scope; evaluate the LATEST patient message freshly on its own merits)"
+        if prev_stage == "DOMAIN_RESTRICTED"
+        else prev_stage
+    )
     user_payload = (
-        f"Current Workflow State: {prev_stage}\n"
+        f"Current Workflow State: {prompt_stage_label}\n"
         f"Current Patient Preference: {prev_preference or 'none'}\n"
         f"Previously Shown Doctors ({len(retrieved_doctors)}): {state.get('speciality_or_issue') or 'None'}\n"
         f"Safety Warning Signs Cleared: {prev_safety_screened}\n"
@@ -695,7 +700,7 @@ async def agent1_orchestrator_node(
             "agent_route": "agent1_llm_failure_human_review",
         }
 
-    # 7. Secondary LLM Domain Restriction Check (never let overly cautious LLM block unambiguous hospital ops)
+    # 7. Secondary LLM Domain Restriction Check (never let LLM override verified healthcare/hospital ops)
     if (not assessment.domain_in_scope) or assessment.intent_category == "out_of_scope":
         if domain_res.category == "HOSPITAL_OPERATIONS":
             assessment.domain_in_scope = True
@@ -704,6 +709,15 @@ async def agent1_orchestrator_node(
             assessment.conversational_intent = "GENERAL_HOSPITAL_QUESTION"
             assessment.next_workflow_action = "answer_question"
             assessment.direct_question_to_answer = safe_user_input
+        elif domain_res.category in {"HUMAN_HEALTHCARE", "APPOINTMENT"}:
+            assessment.domain_in_scope = True
+            assessment.domain_category = domain_res.category
+            if assessment.intent_category == "out_of_scope":
+                assessment.intent_category = (
+                    "direct_doctor_request"
+                    if _DIRECT_DOCTOR_REQ_RE.search(user_input)
+                    else "insufficient_information"
+                )
         else:
             cat = assessment.domain_category
             mapped_cat = cat if cat in {"VETERINARY", "PROGRAMMING_TECH", "ADVERSARIAL"} else "GENERAL_KNOWLEDGE"
