@@ -860,7 +860,7 @@ async def agent1_orchestrator_node(
         and not (prev_stage == "SAFETY_ASSESSMENT" and safety_screened_now)
     )
 
-    if is_question_intent or (
+    if (is_question_intent and not _DIRECT_DOCTOR_REQ_RE.search(user_input)) or (
         (
             assessment.intent_category == "hospital_info"
             or assessment.next_workflow_action == "hospital_info"
@@ -1277,6 +1277,14 @@ async def agent1_orchestrator_node(
         assessment.intent_category == "direct_doctor_request"
         or _DIRECT_DOCTOR_REQ_RE.search(user_input)
     )
+    if direct_req and not supported_targets and not unsupported_targets:
+        for syn, canonical in _SPECIALTY_SYNONYMS.items():
+            if re.search(rf"\b{re.escape(syn)}\b", user_input, re.I):
+                if canonical in supported_set:
+                    supported_targets = [canonical]
+                else:
+                    unsupported_targets = [canonical]
+                break
     refuses_followup = bool(
         assessment.refuses_followup or _REFUSES_FOLLOWUP_RE.search(user_input)
     )
