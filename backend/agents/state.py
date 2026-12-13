@@ -495,3 +495,11 @@ class IntakeExtraction(BaseModel):
     blood_group: str | None = Field(default=None)
     emergency_contact: str | None = Field(default=None)
     confirm_booking: bool = Field(default=False)
+    refuses_or_asks_autofill: bool = Field(
+        default=False,
+        description="True ONLY if patient declines to provide personal details, says they don't want to fill them, or asks the assistant to auto-fill/guess details.",
+    )
+    conversational_question: str | None = Field(
+        default=None,
+        description="Short summary if the patient is asking a question or expressing hesitation instead of providing booking fields or switching doctors.",
+    )

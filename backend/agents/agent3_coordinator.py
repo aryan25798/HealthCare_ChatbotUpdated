@@ -212,7 +212,7 @@ def _regex_fallback_intake(
     """Deterministic fallback extractor when LLM structured output is unavailable or skipped."""
     wants_switch = bool(
         re.search(
-            r"\b(don'?t\s+want|do\s+not\s+want|other\s+doctors?|another\s+doctor|who\s+else|"
+            r"\b((?:don'?t|do\s+not)\s+want\s+(?:this|that|the)\s+doctor|other\s+doctors?|another\s+doctor|who\s+else|"
             r"different\s+doctor|switch\s+doctor|more\s+doctors|show\s+remaining|not\s+this\s+doctor)\b",
             text,
             re.I,
@@ -1120,7 +1120,7 @@ async def agent3_coordinator_node(
         is_concise_single_reply = (
             word_count <= 4
             and bool(pending_field)
-            and (bool(ext_fields_regex) or bool(regex_err))
+            and bool(ext_fields_regex)
         )
         need_llm_intake = (
             not extracted.wants_doctor_switch
@@ -1139,13 +1139,14 @@ async def agent3_coordinator_node(
                 struct_prompt = [
                     SystemMessage(
                         content=(
-                            "Extract any doctor switch request, best-doctor request, cancel-booking request, "
-                            "rejected doctor names, selected doctor name (resolve ordinals like 'the second one' using the numbered list and match exact doctor name), "
-                            "and ALL patient intake details mentioned anywhere in the message: "
-                            "full_name (only the person's name, never trailing words like 'and my'), "
-                            "age (integer 0-120), gender (Male/Female/Other), phone (exact digits/string as given, even if short), "
-                            f"email, appointment_date (YYYY-MM-DD resolved from today={today_iso}, e.g. 'tomorrow' or '3 days later'), "
-                            "appointment_time (HH:MM 24h format, e.g. 'tim 10 am' -> '10:00'), confirm_booking. "
+                            "Extract booking intent and ALL patient intake details mentioned anywhere in the message.\n"
+                            "Rules:\n"
+                            "- Set wants_doctor_switch=True ONLY if the patient explicitly asks for a different/another doctor or rejects a specific doctor.\n"
+                            "- If the patient refuses to enter details, says they don't want to fill them, or asks you to fill/guess/generate sample or dummy details (e.g., 'fill sample data', 'just fill yourself'), set refuses_or_asks_autofill=True, wants_doctor_switch=False, and leave personal fields null.\n"
+                            "- If the patient asks a question or expresses hesitation without giving fields or switching doctors, set conversational_question and wants_doctor_switch=False.\n"
+                            "- Resolve ordinals like 'the second one' using the numbered list and match exact doctor name.\n"
+                            "- Extract: full_name (person's name only), age (0-120), gender (Male/Female/Other), phone, email, "
+                            f"appointment_date (YYYY-MM-DD from today={today_iso}), appointment_time (HH:MM 24h), confirm_booking.\n"
                             f"Pending question field: {pending_field or 'none'}. "
                             f"Available doctors: {numbered_docs}"
                         )
@@ -1217,8 +1218,14 @@ async def agent3_coordinator_node(
                     blood_group=clean_llm_bg or extracted.blood_group,
                     emergency_contact=clean_llm_ec or extracted.emergency_contact,
                     confirm_booking=llm_ext.confirm_booking or extracted.confirm_booking,
+                    refuses_or_asks_autofill=bool(llm_ext.refuses_or_asks_autofill),
+                    conversational_question=_clean_opt_str(llm_ext.conversational_question),
                 )
-                if regex_err and clean_llm_name:
+                if regex_err and (
+                    clean_llm_name
+                    or llm_ext.refuses_or_asks_autofill
+                    or llm_ext.conversational_question
+                ):
                     regex_err = None
             except Exception:
                 pass
@@ -1246,6 +1253,115 @@ async def agent3_coordinator_node(
                 "final_response": cancel_reply,
                 "agent_route": "agent3_booking_cancelled",
                 "messages": [AIMessage(content=cancel_reply)],
+            }
+
+        # Handle refusal/autofill/sample-data request or conversational question during active booking WITHOUT dropping selected_doctor
+        no_fields_extracted = not any(
+            [
+                extracted.full_name,
+                extracted.age is not None,
+                extracted.gender,
+                extracted.phone,
+                extracted.email,
+                extracted.appointment_date,
+                extracted.appointment_time,
+                extracted.selected_doctor,
+                extracted.wants_best_doctor,
+                extracted.wants_cancel_booking,
+                extracted.confirm_booking,
+            ]
+        )
+        if no_fields_extracted and (
+            extracted.refuses_or_asks_autofill
+            or (extracted.conversational_question and not extracted.wants_doctor_switch)
+        ):
+            missing_now: list[str] = [
+                label
+                for key, label in (
+                    ("full_name", "Full Name"),
+                    ("age", "Age"),
+                    ("gender", "Gender"),
+                    ("phone", "Phone Number"),
+                    ("email", "Email"),
+                    ("appointment_date", "Preferred Date"),
+                    ("appointment_time", "Preferred Time Slot"),
+                )
+                if (intake.get(key) is None if key == "age" else not intake.get(key))
+            ]
+            if not selected_doctor:
+                missing_now.insert(0, "Preferred Doctor")
+            saved_summary = ", ".join(
+                f"{k.replace('_', ' ').title()}: {v}"
+                for k, v in (
+                    ("full_name", intake.get("full_name")),
+                    ("age", intake.get("age")),
+                    ("gender", intake.get("gender")),
+                    ("phone", intake.get("phone")),
+                    ("email", intake.get("email")),
+                    ("appointment_date", intake.get("appointment_date")),
+                    ("appointment_time", intake.get("appointment_time")),
+                )
+                if v
+            )
+            missing_labels = ", ".join(missing_now)
+            fallback_deflect = (
+                "For patient safety and accurate hospital registration, I cannot make up or auto-fill personal details on your behalf. "
+                + (
+                    f"Your booking draft with **{selected_doctor}** ({saved_summary}) is still saved — "
+                    if selected_doctor and saved_summary
+                    else ""
+                )
+                + (
+                    f"please share your remaining details ({missing_labels}), click **Select & Book** on the doctor card, or say **\"cancel\"** anytime."
+                    if missing_labels
+                    else "please let me know if you'd like to confirm or say **\"cancel\"**."
+                )
+            )
+            deflect_reply = fallback_deflect
+            try:
+                deflect_sys = (
+                    f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}.\n"
+                    f"Active booking draft: Doctor={selected_doctor or 'unselected'}; Saved={saved_summary or 'none'}; "
+                    f"Still needed={missing_labels or 'none'}.\n"
+                    "The patient just declined to fill their details, asked you to auto-fill/generate sample data, or asked a question during booking.\n"
+                    "Respond naturally in 2-3 concise sentences:\n"
+                    "1. Clearly explain that for patient safety, privacy, and hospital registration accuracy, you cannot fabricate, guess, or provide sample/placeholder personal details.\n"
+                    "2. Reassure them their current progress is saved and let them reply with their real remaining details, use Select & Book on the card, or say 'cancel' to stop.\n"
+                    "NEVER output sample/dummy phone numbers, emails (like @example.com), or guessed fields, and NEVER switch or remove their selected doctor.\n"
+                    f"{_CONCISE_STYLE_RULES}"
+                )
+                raw_deflect, deflect_tel, streamed_deflect = await _generate_or_stream_text(
+                    llm_provider,
+                    [SystemMessage(content=deflect_sys), *_build_conversation_messages(state, user_input)],
+                    token_callback=token_callback,
+                    cancel_event=cancel_event,
+                    state=state,
+                )
+                cand_deflect = sanitize_patient_output(raw_deflect)
+                if cand_deflect and not re.search(r"example\.com|123-456-7890", cand_deflect, re.I):
+                    deflect_reply = cand_deflect
+                    intake_telemetry = deflect_tel
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                streamed_deflect = False
+            return {
+                "selected_doctor": selected_doctor,
+                "selected_doctor_id": state.get("selected_doctor_id"),
+                "patient_intake": intake,
+                "pending_field": pending_field,
+                "pending_question": state.get("pending_question"),
+                "extracted_field": "intake_deflection",
+                "doctor_switch_requested": False,
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
+                "workflow_stage": "PATIENT_DETAILS_COLLECTION",
+                "response_type": "conversational",
+                "stream_emitted": streamed_deflect if "streamed_deflect" in locals() else False,
+                "final_response": deflect_reply,
+                "agent_route": "agent3_intake_deflection",
+                "messages": [AIMessage(content=deflect_reply)],
+                **intake_telemetry,
             }
 
         # Handle doctor rejection / switching
@@ -1727,7 +1843,8 @@ async def agent3_coordinator_node(
             SystemMessage(
                 content=(
                     f"You are an empathetic Hospital Care Coordinator at {settings.hospital_name}.\n"
-                    f"Department: {dept_display}. Rationale: {rationale}.\n"
+                    f"Verified Department: {dept_display} (care_type={care_type}). Rationale: {rationale}.\n"
+                    "Always refer to the exact Verified Department above; NEVER call a specialist department 'primary care' or vice versa.\n"
                     f"{urgent_prompt_note}"
                     "The UI below this message already renders the full interactive physician cards and preparation checklist.\n"
                     "So DO NOT list doctor names or preparation bullet points in your reply — just write 2 concise, reassuring sentences "

@@ -392,7 +392,15 @@ class ScriptedChatModel:
         if schema is IntakeExtraction:
             from backend.agents.agent3_coordinator import _regex_fallback_intake
 
-            return _regex_fallback_intake(text, [])
+            ext = _regex_fallback_intake(text, [])
+            if re.search(
+                r"\b(fill\s+(?:it\s+)?(?:with\s+)?yourself|fill\s+sample\s+data|sample\s+data|don'?t\s+want\s+to\s+fill|auto\s*-?\s*fill)\b",
+                text,
+                re.I,
+            ):
+                ext.refuses_or_asks_autofill = True
+                ext.wants_doctor_switch = False
+            return ext
 
         raise ValueError(f"Unsupported schema: {schema}")
 
@@ -875,7 +883,9 @@ class ScriptedChatModel:
             r"\b(3\s+months|three\s+months|2\s+months|since\s+yesterday|yesterday|since\s+morning|(?:for|last|from\s+last)\s+\d+\s+(?:days?|weeks?|months?)|\d+\s+(?:days?|weeks?|months?)|several\s+weeks)\b",
             combined_low,
         )
-        severity_m = re.search(r"\b(mild|moderate|severe|throbbing|sharp|badly|intense|intense)\b", combined_low)
+        severity_m = re.search(
+            r"\b(mild|moderate|severe|throbbing|sharp|badly|intense)\b", combined_low
+        ) or re.fullmatch(r"\s*([1-9]|10)\s*", latest)
         assoc_list: list[str] = []
         for a_kw in ("visual disturbances", "blurred vision", "nausea", "chills", "fatigue", "swelling", "body ache", "sore throat", "tingling", "numbness", "high blood pressure", "light sensitivity"):
             if a_kw in combined_low:

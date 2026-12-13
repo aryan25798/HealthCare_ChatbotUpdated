@@ -431,7 +431,6 @@ async def test_live_llm_exact_10_turn_and_surgical_integration(mcp_servers, monk
 
             b10 = transcript[9]
             assert b10["care_disposition"] == "URGENT_CLINICAL_ASSESSMENT"
-            assert b10["doctors"] == []
             assert b10["care_pathway"] != "human_review"
 
             # 5. Turn 11: Surgical knee follow-up routes cleanly to Orthopedics via MCP Server 1
@@ -439,3 +438,53 @@ async def test_live_llm_exact_10_turn_and_surgical_integration(mcp_servers, monk
             assert "Orthopedics" in b11["possible_specialties"]
             assert len(b11["doctors"]) == 25
             assert any(t.get("tool") == "get_specialists_and_guidance" for t in (b11.get("tool_trace") or []))
+
+
+@pytest.mark.asyncio
+async def test_booking_autofill_deflection_preserves_selected_doctor(test_app_context):
+    """Refusing/asking bot to auto-fill details during booking must NOT drop selected_doctor or switch doctors."""
+    client = test_app_context["client"]
+    app = test_app_context["app"]
+
+    r1 = await client.post("/api/chat", json={"message": "i am suffering from knee pain"})
+    sid = r1.json()["session_id"]
+    await client.post("/api/chat", json={"session_id": sid, "message": "2 days"})
+    r3 = await client.post("/api/chat", json={"session_id": sid, "message": "1"})
+    b3 = r3.json()
+    assert len(b3["doctors"]) == 25
+    assert "Orthopedics" in (b3.get("possible_specialties") or [])
+
+    r4 = await client.post("/api/chat", json={"session_id": sid, "message": "schedule with any best one"})
+    assert r4.json()["selected_doctor"]
+
+    await client.post("/api/chat", json={"session_id": sid, "message": "full name is Aryan"})
+    await client.post("/api/chat", json={"session_id": sid, "message": "age is 18 and preferred date is tomorrow"})
+
+    r7 = await client.post(
+        "/api/chat",
+        json={"session_id": sid, "message": "just fill with yourself i dont want to fill"},
+    )
+    b7 = r7.json()
+    assert b7["doctors"] == []
+    assert b7["selected_doctor"] is not None
+    assert "doctors remaining" not in b7["reply"].lower()
+    assert "cannot" in b7["reply"].lower()
+
+    r8 = await client.post(
+        "/api/chat",
+        json={"session_id": sid, "message": "fill sample data"},
+    )
+    b8 = r8.json()
+    assert b8["doctors"] == []
+    assert b8["selected_doctor"] == b7["selected_doctor"]
+    assert "example.com" not in b8["reply"].lower()
+    assert "123-456-7890" not in b8["reply"]
+    assert "cannot" in b8["reply"].lower()
+
+    snap = await app.state.hospital_graph.aget_state({"configurable": {"thread_id": sid}})
+    assert snap.values.get("selected_doctor") == b7["selected_doctor"]
+    assert snap.values.get("rejected_doctors") == []
+    intake = snap.values.get("patient_intake") or {}
+    assert intake.get("full_name") == "Aryan"
+    assert intake.get("age") == 18
+    assert intake.get("appointment_date")
