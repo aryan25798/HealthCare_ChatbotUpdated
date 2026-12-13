@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import socket
 import subprocess
@@ -13,7 +14,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
-from langchain_core.messages import AIMessage, AIMessageChunk
+from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import BaseModel
 
@@ -163,6 +164,129 @@ class ScriptedChatModel:
                 if idx == len(words) - 1
                 else None,
             )
+
+    def bind_tools(self, tools: list[Any]) -> Runnable:
+        """Return a Runnable simulating LLM tool_calls selection + grounded tool synthesis."""
+        tool_names = {getattr(t, "name", str(t)) for t in (tools or [])}
+        parent = self
+
+        async def _invoke_with_tools(messages: Any) -> AIMessage:
+            if parent.fail_with is not None:
+                raise parent.fail_with
+            last_msg = messages[-1] if messages else None
+            # Round 2+: synthesize final response strictly from returned ToolMessage JSON
+            if isinstance(last_msg, ToolMessage):
+                parent.calls.append({"kind": "tool_synthesis", "input": str(last_msg.content)})
+                try:
+                    data = json.loads(str(last_msg.content))
+                except Exception:
+                    data = {"raw": str(last_msg.content)}
+                if "documents" in data and data.get("documents"):
+                    doc0 = data["documents"][0]
+                    q_ctx = " ".join(str(getattr(m, "content", "") or "") for m in messages).lower()
+                    gp_prefix = (
+                        "There is no problem with our General Physician team. "
+                        if doc0.get("doc_id") == "KB-FAQ-01"
+                        and ("problem with" in q_ctx or "wrong with" in q_ctx)
+                        else ""
+                    )
+                    return AIMessage(
+                        content=f"{gp_prefix}{doc0.get('content', '')} (Source: {doc0.get('doc_id')} v{doc0.get('version')})",
+                        usage_metadata={"input_tokens": 30, "output_tokens": 25, "total_tokens": 55},
+                    )
+                if "specialist_departments" in data:
+                    specs = ", ".join(data.get("specialist_departments") or [])
+                    issues = ", ".join(data.get("general_medicine_issues") or [])
+                    return AIMessage(
+                        content=(
+                            f"Aegis Multi-Specialty Hospital offers specialist departments in {specs}, "
+                            f"alongside General Medicine primary care (covering {issues})."
+                        ),
+                        usage_metadata={"input_tokens": 30, "output_tokens": 28, "total_tokens": 58},
+                    )
+                if "available_slots" in data:
+                    slots = ", ".join((data.get("available_slots") or [])[:6])
+                    return AIMessage(
+                        content=f"Available slots for {data.get('doctor_name')} on {data.get('appointment_date')}: {slots}.",
+                        usage_metadata={"input_tokens": 30, "output_tokens": 22, "total_tokens": 52},
+                    )
+                if "appointment_id" in data:
+                    if data.get("status") == "Cancelled":
+                        return AIMessage(
+                            content=f"Appointment {data['appointment_id']} has been cancelled cleanly (status: Cancelled).",
+                            usage_metadata={"input_tokens": 28, "output_tokens": 18, "total_tokens": 46},
+                        )
+                    return AIMessage(
+                        content=(
+                            f"Appointment {data['appointment_id']} with {data.get('doctor_name')} "
+                            f"is {data.get('status')} for {data.get('appointment_date')} at {data.get('appointment_time')}."
+                        ),
+                        usage_metadata={"input_tokens": 30, "output_tokens": 25, "total_tokens": 55},
+                    )
+                return AIMessage(
+                    content=parent._build_text_response(messages),
+                    usage_metadata={"input_tokens": 28, "output_tokens": 20, "total_tokens": 48},
+                )
+
+            # Round 1: choose the narrowly scoped tool matching the patient's request
+            user_text = str(getattr(last_msg, "content", "") or "")
+            low = user_text.lower()
+            parent.calls.append({"kind": "tool_select", "input": user_text})
+
+            apt_m = re.search(r"\b(APT-[A-Z0-9-]{6,24})\b", user_text, re.I)
+            if apt_m:
+                apt_id = apt_m.group(1).upper()
+                if "cancel" in low and "cancel_patient_appointment" in tool_names:
+                    return AIMessage(
+                        content="",
+                        tool_calls=[{"name": "cancel_patient_appointment", "args": {"appointment_id": apt_id}, "id": "call_cancel_1"}],
+                        usage_metadata={"input_tokens": 40, "output_tokens": 15, "total_tokens": 55},
+                    )
+                if "reschedule" in low and "reschedule_patient_appointment" in tool_names:
+                    t_m = re.search(r"\b(\d{2}:\d{2})\b", user_text)
+                    new_t = t_m.group(1) if t_m else "14:00"
+                    d_m = re.search(r"to\s+(.+?)(?:\s+at\b|$)", user_text, re.I)
+                    new_d = d_m.group(1).strip() if d_m else "4 days later"
+                    return AIMessage(
+                        content="",
+                        tool_calls=[{
+                            "name": "reschedule_patient_appointment",
+                            "args": {"appointment_id": apt_id, "new_date": new_d, "new_time": new_t},
+                            "id": "call_resched_1",
+                        }],
+                        usage_metadata={"input_tokens": 42, "output_tokens": 18, "total_tokens": 60},
+                    )
+                if "get_appointment_details" in tool_names:
+                    return AIMessage(
+                        content="",
+                        tool_calls=[{"name": "get_appointment_details", "args": {"appointment_id": apt_id}, "id": "call_get_apt_1"}],
+                        usage_metadata={"input_tokens": 38, "output_tokens": 15, "total_tokens": 53},
+                    )
+
+            if any(k in low for k in ("departments", "services available", "what services")) and "list_hospital_departments" in tool_names:
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "list_hospital_departments", "args": {}, "id": "call_depts_1"}],
+                    usage_metadata={"input_tokens": 35, "output_tokens": 12, "total_tokens": 47},
+                )
+
+            if any(
+                k in low
+                for k in ("visiting hours", "location", "located", "address", "phone", "general physician", "gp", "policy", "prepare")
+            ) and "retrieve_hospital_knowledge" in tool_names:
+                cat = "visiting_hours_contact" if any(k in low for k in ("visiting", "location", "located", "address", "phone")) else None
+                return AIMessage(
+                    content="",
+                    tool_calls=[{"name": "retrieve_hospital_knowledge", "args": {"query": user_text, "category": cat}, "id": "call_kb_1"}],
+                    usage_metadata={"input_tokens": 35, "output_tokens": 15, "total_tokens": 50},
+                )
+
+            return AIMessage(
+                content=parent._build_text_response(messages),
+                usage_metadata={"input_tokens": 35, "output_tokens": 25, "total_tokens": 60},
+            )
+
+        return RunnableLambda(_invoke_with_tools)
 
     def __or__(self, other: Any) -> Runnable:
         return RunnableLambda(self.ainvoke) | other
@@ -433,8 +557,19 @@ class ScriptedChatModel:
 
         if any(
             k in low_latest
-            for k in ("visiting hours", "where is your hospital", "hospital located", "location", "parking", "billing", "how do i book")
-        ):
+            for k in (
+                "visiting hours",
+                "where is your hospital",
+                "hospital located",
+                "location",
+                "parking",
+                "billing",
+                "how do i book",
+                "departments",
+                "services available",
+                "what services",
+            )
+        ) or re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", latest, re.I):
             return ClinicalAssessment(
                 domain_in_scope=True,
                 domain_category="HOSPITAL_OPERATIONS",

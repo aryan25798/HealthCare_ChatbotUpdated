@@ -72,7 +72,11 @@ def build_hospital_graph(
         state: HospitalAgentState, config: RunnableConfig
     ) -> dict[str, Any]:
         return await agent3_coordinator_node(
-            state, config=config, llm_provider=llm_provider, db_manager=db_manager
+            state,
+            config=config,
+            llm_provider=llm_provider,
+            db_manager=db_manager,
+            mcp_client=mcp_client,
         )
 
     graph.add_node("emergency_gate", emergency_gate_node)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
-from datetime import date, timedelta
+from datetime import timedelta
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -13,10 +13,17 @@ from langchain_core.runnables import RunnableConfig
 
 from backend.agents.domain_guard import validate_healthcare_response
 from backend.agents.state import HospitalAgentState, IntakeExtraction
+from backend.agents.tools import (
+    build_patient_tools,
+    parse_relative_or_natural_date,
+    run_tool_augmented_turn,
+)
 from backend.config import get_settings
 from backend.database import crud
 from backend.database.session import DatabaseManager
+from backend.knowledge.hospital_kb import retrieve_knowledge
 from backend.llm_provider import DualLLMProvider
+from backend.mcp_client import MCPClientManager
 from backend.security import redact_pii
 
 _EMAIL_FIND_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
@@ -38,14 +45,6 @@ _CANCEL_BOOKING_FIND_RE = re.compile(
     r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
     re.I,
 )
-_MONTH_MAP: dict[str, int] = {
-    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
-    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
-    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
-    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
-}
-
-
 def _doctor_id_of(doc: dict[str, Any] | None) -> str | int | None:
     if not doc:
         return None
@@ -56,44 +55,7 @@ def _doctor_id_of(doc: dict[str, Any] | None) -> str | int | None:
 
 
 def _parse_natural_date(text: str) -> str | None:
-    iso_m = _DATE_FIND_RE.search(text)
-    if iso_m:
-        return iso_m.group(0)
-    low = (text or "").lower()
-    today = crud._hospital_today()
-    if re.search(r"\btomorrow\b", low):
-        return (today + timedelta(days=1)).isoformat()
-    if re.search(r"\btoday\b", low):
-        return today.isoformat()
-    m1 = re.search(
-        r"\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b",
-        low,
-    )
-    m2 = re.search(
-        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b",
-        low,
-    )
-    day_num: int | None = None
-    month_num: int | None = None
-    year_num: int | None = None
-    if m1:
-        day_num = int(m1.group(1))
-        month_num = _MONTH_MAP.get(m1.group(2))
-        year_num = int(m1.group(3)) if m1.group(3) else None
-    elif m2:
-        month_num = _MONTH_MAP.get(m2.group(1))
-        day_num = int(m2.group(2))
-        year_num = int(m2.group(3)) if m2.group(3) else None
-    if day_num and month_num:
-        target_year = year_num or today.year
-        try:
-            cand = date(target_year, month_num, day_num)
-            if not year_num and cand < today - timedelta(days=1):
-                cand = date(target_year + 1, month_num, day_num)
-            return cand.isoformat()
-        except ValueError:
-            return None
-    return None
+    return parse_relative_or_natural_date(text)
 
 
 def _parse_natural_time(text: str) -> str | None:
@@ -461,6 +423,7 @@ async def agent3_coordinator_node(
     *,
     llm_provider: DualLLMProvider,
     db_manager: DatabaseManager,
+    mcp_client: MCPClientManager | None = None,
 ) -> dict[str, Any]:
     """Node 3: Domain enforcement, clinical intake follow-up, multi-specialty care synthesis & booking."""
     settings = get_settings()
@@ -697,52 +660,86 @@ async def agent3_coordinator_node(
             **telemetry,
         }
 
-    # Case 1E: Direct answer to clarification / team / hospital questions (do NOT replay doctor cards!)
+    # Case 1E: Direct answer to clarification / team / hospital / appointment-status questions (Tool-augmented + KB grounded)
     if care_pathway == "direct_answer":
         topic = state.get("direct_question_topic") or user_input
         resp_kind = state.get("response_type") or "conversational"
         ctx_parts = [f"{k.replace('_', ' ')}: {v}" for k, v in clinical_profile.items() if v]
         ctx_line = ", ".join(ctx_parts) if ctx_parts else (chief_complaint or "none")
-        prompt = [
-            SystemMessage(
-                content=(
-                    f"You are the Hospital Care Coordinator at {settings.hospital_name}.\n"
-                    f"Verified Hospital Facts:\n"
-                    f"- Location / Address: {settings.hospital_location}\n"
-                    f"- Visiting Hours: {settings.hospital_visiting_hours}\n"
-                    f"- Care Desk Phone: {settings.hospital_desk_phone}\n"
-                    f"- 24/7 Emergency Phone: {settings.hospital_emergency_phone}\n"
-                    f"- Active Specialist Departments: Cardiology, Neurology, Orthopedics, Gastroenterology (plus General Medicine / General Physicians).\n"
-                    f"Patient Clinical Context: {ctx_line}\n"
-                    f"Question / Request to address directly: {redact_pii(str(topic))}\n\n"
-                    "RULES:\n"
-                    "- Answer the patient's exact question directly, warmly, and concisely.\n"
-                    "- If they ask about our General Physician team (e.g. 'what is wrong with GP team?'), reassure them clearly that there is no problem with our General Physician team — a General Physician can evaluate general concerns and guide referrals when needed, though urgent or persistent/severe symptoms may warrant safety checks or specialist input.\n"
-                    "- If they ask about hospital location or hours, provide the verified location/hours above.\n"
-                    "- NEVER repeat doctor lists or pre-consultation preparation steps here, never invent facts, and never diagnose or prescribe."
-                )
-            ),
-            HumanMessage(content=redact_pii(user_input)),
+        trace_sink: list[dict[str, Any]] = []
+        kb_sink: list[dict[str, Any]] = []
+        all_tools = build_patient_tools(
+            mcp_client=mcp_client,
+            db_manager=db_manager,
+            trace_sink=trace_sink,
+            kb_sink=kb_sink,
+        )
+        scoped_tools = [
+            t
+            for t in all_tools
+            if t.name
+            in {
+                "retrieve_hospital_knowledge",
+                "list_hospital_departments",
+                "check_doctor_availability",
+                "get_appointment_details",
+                "reschedule_patient_appointment",
+                "cancel_patient_appointment",
+                "escalate_to_human_staff",
+            }
         ]
+        tool_sys = (
+            f"You are the Hospital Care Coordinator at {settings.hospital_name}.\n"
+            f"Patient Clinical Context: {ctx_line}\n"
+            f"Question / Request: {redact_pii(str(topic))}\n\n"
+            "INSTRUCTIONS:\n"
+            "- Call `retrieve_hospital_knowledge` whenever the patient asks about visiting hours, address, phone numbers, "
+            "hospital policies, GP vs specialist roles, or FAQs. Call `list_hospital_departments` for department availability.\n"
+            "- Call `get_appointment_details`, `reschedule_patient_appointment`, `cancel_patient_appointment`, or "
+            "`check_doctor_availability` ONLY if the user specifically asks about an Appointment ID or slot availability.\n"
+            "- Do NOT invoke unnecessary tools or doctor searches for simple questions.\n"
+            "- Ground your answer strictly in tool outputs. Never invent facts, diagnose, or prescribe, and never repeat doctor lists."
+        )
         streamed = False
         try:
-            raw_reply, telemetry, streamed = await _generate_or_stream_text(
-                llm_provider,
-                prompt,
-                token_callback=token_callback,
-                cancel_event=cancel_event,
-                state=state,
+            raw_reply, telemetry = await run_tool_augmented_turn(
+                llm_provider=llm_provider,
+                tools=scoped_tools,
+                system_prompt=tool_sys,
+                user_messages=[HumanMessage(content=redact_pii(user_input))],
+                max_tool_rounds=2,
             )
-            reply = sanitize_patient_output(raw_reply)
+            has_verified_appt = bool(
+                state.get("booking_confirmed")
+                or any(
+                    t.get("tool")
+                    in {
+                        "get_appointment_details",
+                        "reschedule_patient_appointment",
+                        "cancel_patient_appointment",
+                    }
+                    and t.get("status") == "ok"
+                    for t in trace_sink
+                )
+            )
+            reply = sanitize_patient_output(raw_reply, booking_confirmed=has_verified_appt)
+            if token_callback is not None and not (cancel_event and cancel_event.is_set()):
+                await token_callback(reply)
+                streamed = True
         except asyncio.CancelledError:
             raise
         except Exception:
+            fallback_docs = retrieve_knowledge(user_input, top_k=2, access_level="patient")
+            for d in fallback_docs:
+                kb_sink.append(d.to_metadata_dict())
             if "gp" in user_input.lower() or "general physician" in user_input.lower():
                 reply = sanitize_patient_output(
                     "There is no problem with our General Physician team. A General Physician is a reasonable starting point "
                     "for many health concerns and can help coordinate specialist care when appropriate. However, severe or persistent "
                     "symptoms warrant careful safety screening first. Would you like me to check General Physician options once we confirm there are no warning signs?"
                 )
+            elif fallback_docs:
+                reply = sanitize_patient_output(fallback_docs[0].content)
             else:
                 reply = sanitize_patient_output(
                     f"**{settings.hospital_name}** is located at **{settings.hospital_location}** "
@@ -767,50 +764,118 @@ async def agent3_coordinator_node(
             "response_type": resp_kind,
             "stream_emitted": streamed,
             "final_response": reply,
+            "tool_trace": trace_sink,
+            "retrieved_knowledge_docs": kb_sink,
             "agent_route": state.get("agent_route") or "agent3_direct_answer",
             "messages": [AIMessage(content=reply)],
             **telemetry,
         }
 
-    # Case 2: Hospital-scoped greetings & operational questions (No MCP servers called)
+    # Case 2: Hospital-scoped greetings & operational questions (Tool-augmented for info/FAQs; fast-path for greetings)
     if care_pathway in {"greeting", "hospital_info"} or (
         intent == "Non-medical" and workflow_stage != "FOLLOW_UP_REQUIRED" and not retrieved_doctors
     ):
-        prompt = [
-            SystemMessage(
-                content=(
-                    f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
-                    f"Location: {settings.hospital_location}. Visiting hours: {settings.hospital_visiting_hours}.\n"
-                    f"Hospital Care Desk: {settings.hospital_desk_phone}. 24/7 Emergency: {settings.hospital_emergency_phone}.\n"
-                    "Answer ONLY hospital-related operational inquiries (location, visiting hours, "
-                    "how appointment booking works, active departments: General Medicine, Cardiology, Neurology, "
-                    "Orthopedics, Gastroenterology) or respond warmly to polite greetings.\n"
-                    "STRICT DOMAIN POLICY: Never answer politics, general trivia, weather, finance/crypto, coding/Python, "
-                    "jokes, or animal/veterinary questions.\n"
-                    "Never diagnose conditions or prescribe medications."
-                )
-            ),
-            HumanMessage(content=redact_pii(user_input)),
-        ]
+        trace_sink_2: list[dict[str, Any]] = []
+        kb_sink_2: list[dict[str, Any]] = []
+        is_pure_greeting = care_pathway == "greeting" or bool(
+            re.fullmatch(r"\s*(hi|hello|hey|good\s+(?:morning|afternoon|evening)|namaste|thanks|thank\s+you)[!.?\s]*", user_input, re.I)
+        )
         streamed = False
-        try:
-            raw_reply, telemetry, streamed = await _generate_or_stream_text(
-                llm_provider,
-                prompt,
-                token_callback=token_callback,
-                cancel_event=cancel_event,
-                state=state,
+        if is_pure_greeting:
+            prompt = [
+                SystemMessage(
+                    content=(
+                        f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}. "
+                        "Respond warmly and concisely to the patient's greeting and ask how you can help with symptoms, "
+                        "hospital information, doctor discovery, or appointments. Never diagnose or prescribe."
+                    )
+                ),
+                HumanMessage(content=redact_pii(user_input)),
+            ]
+            try:
+                raw_reply, telemetry, streamed = await _generate_or_stream_text(
+                    llm_provider,
+                    prompt,
+                    token_callback=token_callback,
+                    cancel_event=cancel_event,
+                    state=state,
+                )
+                reply = sanitize_patient_output(raw_reply)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                reply = (
+                    f"Hello! Welcome to **{settings.hospital_name}**. I can help understand your symptoms, "
+                    "guide you before a consultation, and connect you with our General Physicians or Specialists "
+                    "(Cardiology, Neurology, Orthopedics, Gastroenterology). How are you feeling today?"
+                )
+                telemetry = {}
+        else:
+            all_tools_2 = build_patient_tools(
+                mcp_client=mcp_client,
+                db_manager=db_manager,
+                trace_sink=trace_sink_2,
+                kb_sink=kb_sink_2,
             )
-            reply = sanitize_patient_output(raw_reply)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            reply = (
-                f"Hello! Welcome to **{settings.hospital_name}**. I can help understand your symptoms, "
-                "guide you before a consultation, and connect you with our General Physicians or Specialists "
-                "(Cardiology, Neurology, Orthopedics, Gastroenterology). How are you feeling today?"
+            scoped_tools_2 = [
+                t
+                for t in all_tools_2
+                if t.name
+                in {
+                    "retrieve_hospital_knowledge",
+                    "list_hospital_departments",
+                    "check_doctor_availability",
+                    "get_appointment_details",
+                    "reschedule_patient_appointment",
+                    "cancel_patient_appointment",
+                    "escalate_to_human_staff",
+                }
+            ]
+            tool_sys_2 = (
+                f"You are the Empathetic Hospital Care Coordinator for {settings.hospital_name}.\n"
+                "Answer ONLY hospital-related inquiries using the provided authorized tools.\n"
+                "- Use `retrieve_hospital_knowledge` for visiting hours, location, Care Desk/Emergency phones, policies, or FAQs.\n"
+                "- Use `list_hospital_departments` when asked what departments/services are available.\n"
+                "- Use `get_appointment_details` / `reschedule_patient_appointment` / `cancel_patient_appointment` when an APT-... ID is provided.\n"
+                "- Do NOT invent facts, diagnose, or prescribe."
             )
-            telemetry = {}
+            try:
+                raw_reply, telemetry = await run_tool_augmented_turn(
+                    llm_provider=llm_provider,
+                    tools=scoped_tools_2,
+                    system_prompt=tool_sys_2,
+                    user_messages=[HumanMessage(content=redact_pii(user_input))],
+                    max_tool_rounds=2,
+                )
+                has_verified_appt_2 = bool(
+                    state.get("booking_confirmed")
+                    or any(
+                        t.get("tool")
+                        in {
+                            "get_appointment_details",
+                            "reschedule_patient_appointment",
+                            "cancel_patient_appointment",
+                        }
+                        and t.get("status") == "ok"
+                        for t in trace_sink_2
+                    )
+                )
+                reply = sanitize_patient_output(raw_reply, booking_confirmed=has_verified_appt_2)
+                if token_callback is not None and not (cancel_event and cancel_event.is_set()):
+                    await token_callback(reply)
+                    streamed = True
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                fallback_docs = retrieve_knowledge(user_input, top_k=2, access_level="patient")
+                for d in fallback_docs:
+                    kb_sink_2.append(d.to_metadata_dict())
+                reply = sanitize_patient_output(
+                    fallback_docs[0].content
+                    if fallback_docs
+                    else f"Welcome to **{settings.hospital_name}**. Our visiting hours are {settings.hospital_visiting_hours}. How may I assist you?"
+                )
+                telemetry = {}
         return {
             "mcp_server_used": "none",
             "show_doctors_in_response": False,
@@ -819,6 +884,8 @@ async def agent3_coordinator_node(
             "response_type": "conversational",
             "stream_emitted": streamed,
             "final_response": reply,
+            "tool_trace": trace_sink_2,
+            "retrieved_knowledge_docs": kb_sink_2,
             "agent_route": "agent3_non_medical",
             "messages": [AIMessage(content=reply)],
             **telemetry,
@@ -1440,6 +1507,29 @@ async def agent3_coordinator_node(
         await token_callback("\n\n" + sanitized_footer)
 
     final_text = sanitize_patient_output(f"{intro}\n\n{footer_sections}")
+    kb_discovery = [
+        d.to_metadata_dict()
+        for d in retrieve_knowledge(
+            f"{chief_complaint} {speciality_or_issue or ''}",
+            categories=["referral_pathways", "patient_preparation"],
+            top_k=2,
+            access_level="patient",
+        )
+    ]
+    mcp_tool_trace: list[dict[str, Any]] = []
+    if state.get("mcp_server_used") in {"mcp_specialist_sql", "mcp_general_excel"}:
+        mcp_tool_trace.append(
+            {
+                "tool": (
+                    "get_specialists_and_guidance"
+                    if state.get("mcp_server_used") == "mcp_specialist_sql"
+                    else "get_general_physicians"
+                ),
+                "source": state.get("mcp_server_used"),
+                "status": "ok",
+                "count": len(remaining_doctors),
+            }
+        )
     return {
         "patient_intake": intake,
         "pending_field": None,
@@ -1455,6 +1545,8 @@ async def agent3_coordinator_node(
         "response_type": "doctor_results",
         "stream_emitted": streamed,
         "final_response": final_text,
+        "tool_trace": mcp_tool_trace,
+        "retrieved_knowledge_docs": kb_discovery,
         "agent_route": state.get("agent_route") or f"agent3_{care_type.lower() if care_type else 'clinical'}",
         "messages": [AIMessage(content=final_text)],
         **telemetry,

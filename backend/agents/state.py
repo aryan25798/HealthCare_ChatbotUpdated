@@ -171,6 +171,8 @@ class HospitalAgentState(TypedDict, total=False):
 
     final_response: str
     agent_route: str
+    tool_trace: list[dict[str, Any]]
+    retrieved_knowledge_docs: list[dict[str, Any]]
 
     llm_provider: str
     llm_model: str

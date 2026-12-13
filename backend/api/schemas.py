@@ -60,6 +60,8 @@ class ChatResponse(BaseModel):
     generation_status: str = "COMPLETED"
     generation_id: str | None = None
     agent_route: str = ""
+    tool_trace: list[dict[str, Any]] = Field(default_factory=list)
+    retrieved_knowledge_docs: list[dict[str, Any]] = Field(default_factory=list)
     llm_provider: str = ""
     llm_model: str = ""
     prompt_tokens: int = 0

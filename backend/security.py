@@ -18,16 +18,27 @@ _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 _PHONE_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s\-()]{7,16}\d)(?!\d)")
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _NATIONAL_ID_RE = re.compile(r"\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b")
+_PRESERVE_SAFE_RE = re.compile(r"\b(?:APT-[A-Z0-9-]{6,24}|\d{4}-\d{2}-\d{2})\b", re.I)
 
 
 def redact_pii(text: str) -> str:
-    """Mask emails, phone numbers, SSNs, and 12-digit national IDs before diagnostic logging."""
+    """Mask emails, phone numbers, SSNs, and 12-digit national IDs while preserving Appointment IDs & ISO dates."""
     if not text:
         return ""
-    masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", text)
+    preserved_tokens: list[str] = []
+
+    def _stash_safe(m: re.Match[str]) -> str:
+        idx = len(preserved_tokens)
+        preserved_tokens.append(m.group(0))
+        return f"__AEGIS_SAFE_{idx}__"
+
+    masked = _PRESERVE_SAFE_RE.sub(_stash_safe, text)
+    masked = _EMAIL_RE.sub("[REDACTED_EMAIL]", masked)
     masked = _SSN_RE.sub("[REDACTED_SSN]", masked)
     masked = _NATIONAL_ID_RE.sub("[REDACTED_ID]", masked)
     masked = _PHONE_RE.sub("[REDACTED_PHONE]", masked)
+    for idx, tok in enumerate(preserved_tokens):
+        masked = masked.replace(f"__AEGIS_SAFE_{idx}__", tok)
     return masked
 
 

@@ -264,6 +264,45 @@ class DualLLMProvider:
             return primary_tagged.with_fallbacks([fallback_tagged])
         return primary_tagged
 
+    def build_tool_chain(self, tools: list[Any]) -> Runnable:
+        """Build a tool-bound Runnable with automatic `with_fallbacks` when dual keys exist."""
+        primary_bound = self.structured_primary.bind_tools(tools)
+        primary_tagged = self._tag_chain(primary_bound, self.primary_spec, False)
+        if self.structured_fallback is not None and self.fallback_spec is not None:
+            fallback_bound = self.structured_fallback.bind_tools(tools)
+            fallback_tagged = self._tag_chain(fallback_bound, self.fallback_spec, True)
+            return primary_tagged.with_fallbacks([fallback_tagged])
+        return primary_tagged
+
+    async def ainvoke_with_tools(
+        self, tools: list[Any], messages: list[BaseMessage]
+    ) -> LLMCallResult:
+        """Invoke a tool-capable LLM turn returning the raw AIMessage (incl. tool_calls) + telemetry."""
+        t0 = time.perf_counter()
+        chain = self.build_tool_chain(tools)
+        envelope = await chain.ainvoke(messages)
+        latency_ms = int((time.perf_counter() - t0) * 1000)
+
+        msg = envelope["_result"]
+        provider = envelope["_provider"]
+        model = envelope["_model"]
+        failover_used = bool(envelope["_failover_used"])
+        prompt_tok, comp_tok, total_tok = _extract_tokens(msg)
+
+        return LLMCallResult(
+            value=msg,
+            llm_provider=provider,
+            llm_model=model,
+            prompt_tokens=prompt_tok,
+            completion_tokens=comp_tok,
+            total_tokens=total_tok,
+            estimated_cost_usd=estimate_cost_usd(
+                provider, model, prompt_tok, comp_tok
+            ),
+            latency_ms=latency_ms,
+            failover_used=failover_used,
+        )
+
     def build_structured_chain(self, schema: type[T]) -> Runnable:
         """Build a deterministic-temperature structured-output Runnable with `with_fallbacks`."""
         primary_struct = self.structured_primary.with_structured_output(schema, include_raw=True)

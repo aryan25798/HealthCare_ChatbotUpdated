@@ -217,6 +217,9 @@ def _is_continuation(
     if _SWITCH_RE.search(user_input):
         return (True, True)
 
+    if re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", user_input, re.I):
+        return (False, False)
+
     if _BEST_DOCTOR_RE.search(user_input) or _CANCEL_BOOKING_RE.search(user_input):
         return (True, False)
 

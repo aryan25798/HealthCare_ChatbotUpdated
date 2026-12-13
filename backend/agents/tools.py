@@ -1,0 +1,524 @@
+"""Narrowly Scoped, Authorized LangChain/MCP Tools & Tool-Execution Loop.
+
+STRICT ARCHITECTURAL BOUNDARY:
+- Doctors & specialist guidance ALWAYS come from `MCPClientManager` (`:8001/mcp`, `:8002/mcp`).
+- Live slots & appointments ALWAYS execute transactionally via `backend.database.crud`.
+- Static policies, FAQs & pathways come ONLY from `backend.knowledge.hospital_kb`.
+- NEVER import `sqlite3`, `pandas`, or `openpyxl` in this module.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import date, timedelta
+from typing import Any
+
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
+from langchain_core.tools import StructuredTool
+from pydantic import BaseModel, Field
+
+from backend.config import get_settings
+from backend.database import crud
+from backend.database.models import Appointment
+from backend.database.session import DatabaseManager
+from backend.knowledge.hospital_kb import retrieve_knowledge
+from backend.llm_provider import DualLLMProvider
+from backend.mcp_client import MCPClientManager, MCPServiceError
+
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+_ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_APPT_ID_RE = re.compile(r"^APT-[A-Z0-9-]{6,24}$")
+
+
+def parse_relative_or_natural_date(text: str) -> str | None:
+    """Resolve ISO dates, natural dates ('20 December'), or relative offsets ('3 days later', 'tomorrow')."""
+    if not text:
+        return None
+    iso_m = _ISO_DATE_RE.search(text)
+    if iso_m:
+        return iso_m.group(0)
+
+    low = " ".join(text.lower().split())
+    today = crud._hospital_today()
+
+    if re.search(r"\bday\s+after\s+tomorrow\b", low):
+        return (today + timedelta(days=2)).isoformat()
+    if re.search(r"\btomorrow\b", low):
+        return (today + timedelta(days=1)).isoformat()
+    if re.search(r"\btoday\b", low):
+        return today.isoformat()
+    if re.search(r"\bnext\s+week\b", low):
+        return (today + timedelta(days=7)).isoformat()
+
+    rel_days = re.search(
+        r"\b(?:in\s+|after\s+)?(\d{1,2})\s+days?(?:\s+later|\s+from\s+(?:today|now))?\b",
+        low,
+    )
+    if rel_days and (
+        "later" in low or "in " in low or "after" in low or "from" in low or re.fullmatch(r"\s*\d{1,2}\s+days?\s*", low)
+    ):
+        return (today + timedelta(days=int(rel_days.group(1)))).isoformat()
+
+    rel_weeks = re.search(
+        r"\b(?:in\s+|after\s+)?(\d{1,2})\s+weeks?(?:\s+later)?\b",
+        low,
+    )
+    if rel_weeks:
+        return (today + timedelta(days=7 * int(rel_weeks.group(1)))).isoformat()
+
+    m1 = re.search(
+        r"\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b",
+        low,
+    )
+    m2 = re.search(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b",
+        low,
+    )
+    day_num: int | None = None
+    month_num: int | None = None
+    year_num: int | None = None
+    if m1:
+        day_num = int(m1.group(1))
+        month_num = _MONTH_MAP.get(m1.group(2))
+        year_num = int(m1.group(3)) if m1.group(3) else None
+    elif m2:
+        month_num = _MONTH_MAP.get(m2.group(1))
+        day_num = int(m2.group(2))
+        year_num = int(m2.group(3)) if m2.group(3) else None
+
+    if day_num and month_num:
+        target_year = year_num or today.year
+        try:
+            cand = date(target_year, month_num, day_num)
+            if not year_num and cand < today - timedelta(days=1):
+                cand = date(target_year + 1, month_num, day_num)
+            return cand.isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+# --- Narrow Tool Input Schemas ---
+
+
+class _KBQueryInput(BaseModel):
+    query: str = Field(min_length=2, max_length=300, description="Topic or patient question to look up.")
+    category: str | None = Field(
+        default=None,
+        description=(
+            "Optional category filter: hospital_departments, referral_pathways, hospital_policies, "
+            "appointment_policies, visiting_hours_contact, triage_safety_guidance, patient_preparation, approved_faqs."
+        ),
+    )
+
+
+class _EmptyInput(BaseModel):
+    pass
+
+
+class _SearchSpecialistInput(BaseModel):
+    speciality_name: str = Field(min_length=2, max_length=100, description="Medical specialty name (e.g., Orthopedics, Cardiology).")
+
+
+class _SearchGeneralInput(BaseModel):
+    issue_or_symptom: str = Field(min_length=2, max_length=120, description="Primary-care issue or symptom (e.g., Fever, Headache).")
+
+
+class _CheckSlotsInput(BaseModel):
+    doctor_name: str = Field(min_length=3, max_length=160, description="Full doctor name from hospital roster.")
+    appointment_date: str = Field(min_length=3, max_length=60, description="Date as YYYY-MM-DD, 'tomorrow', '3 days later', etc.")
+
+
+class _AppointmentIdInput(BaseModel):
+    appointment_id: str = Field(min_length=6, max_length=32, description="Appointment ID (e.g., APT-1234ABCD).")
+
+
+class _RescheduleInput(BaseModel):
+    appointment_id: str = Field(min_length=6, max_length=32, description="Appointment ID (e.g., APT-1234ABCD).")
+    new_date: str = Field(min_length=3, max_length=60, description="New preferred date (YYYY-MM-DD or natural/relative).")
+    new_time: str = Field(min_length=4, max_length=10, description="New clinic time slot in HH:MM 24h format.")
+
+
+class _EscalateInput(BaseModel):
+    reason: str = Field(min_length=3, max_length=300, description="Brief reason for transferring to Care Desk staff.")
+
+
+def build_patient_tools(
+    *,
+    mcp_client: MCPClientManager | None,
+    db_manager: DatabaseManager,
+    trace_sink: list[dict[str, Any]],
+    kb_sink: list[dict[str, Any]],
+) -> list[StructuredTool]:
+    """Construct narrowly scoped, authorized tools for model-directed retrieval & live operations."""
+
+    def _record(tool_name: str, source: str, t0: float, status: str, arg_keys: list[str]) -> None:
+        trace_sink.append(
+            {
+                "tool": tool_name,
+                "source": source,
+                "arg_keys": arg_keys,
+                "status": status,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
+        )
+
+    async def _tool_retrieve_kb(query: str, category: str | None = None) -> str:
+        t0 = time.perf_counter()
+        cats = [category] if category else None
+        docs = retrieve_knowledge(query, categories=cats, top_k=3, access_level="patient")
+        if not docs and cats:
+            docs = retrieve_knowledge(query, categories=None, top_k=2, access_level="patient")
+        for d in docs:
+            meta = d.to_metadata_dict()
+            if meta not in kb_sink:
+                kb_sink.append(meta)
+        _record("retrieve_hospital_knowledge", "knowledge_store", t0, "ok", ["query", "category"])
+        return json.dumps(
+            {
+                "found": bool(docs),
+                "documents": [
+                    {
+                        "doc_id": d.doc_id,
+                        "category": d.category,
+                        "title": d.title,
+                        "version": d.version,
+                        "content": d.content,
+                    }
+                    for d in docs
+                ],
+            }
+        )
+
+    async def _tool_list_departments() -> str:
+        t0 = time.perf_counter()
+        if mcp_client is None:
+            _record("list_hospital_departments", "mcp_unavailable", t0, "error", [])
+            return json.dumps({"error": "Department lookup service is unavailable."})
+        try:
+            spec_res = await mcp_client.list_supported_specialties()
+            issue_res = await mcp_client.list_supported_issues()
+            _record("list_hospital_departments", "mcp_specialist_and_excel", t0, "ok", [])
+            return json.dumps(
+                {
+                    "specialist_departments": spec_res.get("specialties") or [],
+                    "general_medicine_issues": issue_res.get("issues") or [],
+                }
+            )
+        except MCPServiceError as exc:
+            _record("list_hospital_departments", "mcp_error", t0, "error", [])
+            return json.dumps({"error": str(exc)})
+
+    async def _tool_search_specialists(speciality_name: str) -> str:
+        t0 = time.perf_counter()
+        if mcp_client is None:
+            _record("search_specialist_doctors", "mcp_unavailable", t0, "error", ["speciality_name"])
+            return json.dumps({"found": False, "error": "Specialist roster service unavailable."})
+        try:
+            res = await mcp_client.get_specialists_and_guidance(speciality_name)
+            _record("search_specialist_doctors", "mcp_specialist_sql", t0, "ok", ["speciality_name"])
+            docs = res.get("doctors") or []
+            return json.dumps(
+                {
+                    "found": bool(res.get("found")),
+                    "speciality_name": res.get("speciality_name"),
+                    "count": len(docs),
+                    "doctors": [d.get("doctor_name") for d in docs[:10]],
+                    "guidance_steps": res.get("guidance_steps") or [],
+                }
+            )
+        except MCPServiceError as exc:
+            _record("search_specialist_doctors", "mcp_error", t0, "error", ["speciality_name"])
+            return json.dumps({"found": False, "error": str(exc)})
+
+    async def _tool_search_general(issue_or_symptom: str) -> str:
+        t0 = time.perf_counter()
+        if mcp_client is None:
+            _record("search_general_physicians", "mcp_unavailable", t0, "error", ["issue_or_symptom"])
+            return json.dumps({"matched": False, "error": "General Medicine roster unavailable."})
+        try:
+            res = await mcp_client.get_general_physicians(issue_or_symptom)
+            _record("search_general_physicians", "mcp_general_excel", t0, "ok", ["issue_or_symptom"])
+            docs = res.get("doctors") or []
+            return json.dumps(
+                {
+                    "matched": bool(res.get("matched")),
+                    "department": "General Medicine",
+                    "issue_category": res.get("issue_name"),
+                    "count": len(docs),
+                    "doctors": [d.get("doctor_name") for d in docs[:10]],
+                }
+            )
+        except MCPServiceError as exc:
+            _record("search_general_physicians", "mcp_error", t0, "error", ["issue_or_symptom"])
+            return json.dumps({"matched": False, "error": str(exc)})
+
+    async def _tool_check_slots(doctor_name: str, appointment_date: str) -> str:
+        t0 = time.perf_counter()
+        resolved_date = parse_relative_or_natural_date(appointment_date) or appointment_date.strip()
+        try:
+            async with db_manager.session_factory() as db:
+                slots = await crud.get_available_slots(db, doctor_name, resolved_date)
+            open_slots = [s["time"] for s in slots if s.get("available")]
+            _record("check_doctor_availability", "hospital_ops_db", t0, "ok", ["doctor_name", "appointment_date"])
+            return json.dumps(
+                {
+                    "doctor_name": doctor_name,
+                    "appointment_date": resolved_date,
+                    "available_slots": open_slots,
+                }
+            )
+        except ValueError as exc:
+            _record("check_doctor_availability", "hospital_ops_db", t0, "validation_error", ["doctor_name", "appointment_date"])
+            return json.dumps({"error": str(exc)})
+
+    async def _tool_get_appointment(appointment_id: str) -> str:
+        t0 = time.perf_counter()
+        clean_id = (appointment_id or "").strip().upper()
+        if not _APPT_ID_RE.match(clean_id):
+            _record("get_appointment_details", "validation", t0, "validation_error", ["appointment_id"])
+            return json.dumps({"found": False, "error": "Invalid Appointment ID format (expected APT-...)."})
+        async with db_manager.session_factory() as db:
+            appt = await db.get(Appointment, clean_id)
+        _record("get_appointment_details", "hospital_ops_db", t0, "ok" if appt else "not_found", ["appointment_id"])
+        if not appt:
+            return json.dumps({"found": False, "error": "No matching appointment found."})
+        return json.dumps(
+            {
+                "found": True,
+                "appointment_id": appt.appointment_id,
+                "doctor_name": appt.doctor_name,
+                "department": appt.speciality_or_issue,
+                "care_type": appt.care_type,
+                "appointment_date": appt.appointment_date,
+                "appointment_time": appt.appointment_time,
+                "status": appt.status,
+            }
+        )
+
+    async def _tool_reschedule_appointment(appointment_id: str, new_date: str, new_time: str) -> str:
+        t0 = time.perf_counter()
+        clean_id = (appointment_id or "").strip().upper()
+        if not _APPT_ID_RE.match(clean_id):
+            _record("reschedule_patient_appointment", "validation", t0, "validation_error", ["appointment_id"])
+            return json.dumps({"success": False, "error": "Invalid Appointment ID format."})
+        resolved_date = parse_relative_or_natural_date(new_date) or new_date.strip()
+        try:
+            async with db_manager.session_factory() as db:
+                updated = await crud.update_appointment(
+                    db,
+                    clean_id,
+                    {
+                        "appointment_date": resolved_date,
+                        "appointment_time": new_time.strip(),
+                        "status": "Rescheduled",
+                    },
+                )
+            _record("reschedule_patient_appointment", "hospital_ops_db", t0, "ok", ["appointment_id", "new_date", "new_time"])
+            return json.dumps(
+                {
+                    "success": True,
+                    "appointment_id": updated.appointment_id,
+                    "doctor_name": updated.doctor_name,
+                    "appointment_date": updated.appointment_date,
+                    "appointment_time": updated.appointment_time,
+                    "status": updated.status,
+                }
+            )
+        except crud.NotFoundError:
+            _record("reschedule_patient_appointment", "hospital_ops_db", t0, "not_found", ["appointment_id", "new_date", "new_time"])
+            return json.dumps({"success": False, "error": "Appointment not found."})
+        except (ValueError, crud.SlotConflictError) as exc:
+            _record("reschedule_patient_appointment", "hospital_ops_db", t0, "validation_error", ["appointment_id", "new_date", "new_time"])
+            return json.dumps({"success": False, "error": str(exc)})
+
+    async def _tool_cancel_appointment(appointment_id: str) -> str:
+        t0 = time.perf_counter()
+        clean_id = (appointment_id or "").strip().upper()
+        if not _APPT_ID_RE.match(clean_id):
+            _record("cancel_patient_appointment", "validation", t0, "validation_error", ["appointment_id"])
+            return json.dumps({"success": False, "error": "Invalid Appointment ID format."})
+        try:
+            async with db_manager.session_factory() as db:
+                updated = await crud.update_appointment(db, clean_id, {"status": "Cancelled"})
+            _record("cancel_patient_appointment", "hospital_ops_db", t0, "ok", ["appointment_id"])
+            return json.dumps(
+                {
+                    "success": True,
+                    "appointment_id": updated.appointment_id,
+                    "doctor_name": updated.doctor_name,
+                    "appointment_date": updated.appointment_date,
+                    "appointment_time": updated.appointment_time,
+                    "status": updated.status,
+                }
+            )
+        except crud.NotFoundError:
+            _record("cancel_patient_appointment", "hospital_ops_db", t0, "not_found", ["appointment_id"])
+            return json.dumps({"success": False, "error": "Appointment not found."})
+        except ValueError as exc:
+            _record("cancel_patient_appointment", "hospital_ops_db", t0, "validation_error", ["appointment_id"])
+            return json.dumps({"success": False, "error": str(exc)})
+
+    async def _tool_escalate_staff(reason: str) -> str:
+        t0 = time.perf_counter()
+        cfg = get_settings()
+        _record("escalate_to_human_staff", "hospital_ops", t0, "ok", ["reason"])
+        return json.dumps(
+            {
+                "escalated": True,
+                "care_desk_phone": cfg.hospital_desk_phone,
+                "emergency_phone": cfg.hospital_emergency_phone,
+                "reason": reason,
+            }
+        )
+
+    return [
+        StructuredTool.from_function(
+            coroutine=_tool_retrieve_kb,
+            name="retrieve_hospital_knowledge",
+            description=(
+                "Retrieve verified hospital visiting hours, address, phone numbers, departments, "
+                "appointment policies, care pathways, or consultation preparation steps."
+            ),
+            args_schema=_KBQueryInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_list_departments,
+            name="list_hospital_departments",
+            description="List live supported specialist departments and General Medicine categories from hospital systems.",
+            args_schema=_EmptyInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_search_specialists,
+            name="search_specialist_doctors",
+            description="Search verified specialist doctors and pre-consultation guidance for a specialty.",
+            args_schema=_SearchSpecialistInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_search_general,
+            name="search_general_physicians",
+            description="Search verified General Medicine physicians for a primary-care symptom/issue.",
+            args_schema=_SearchGeneralInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_check_slots,
+            name="check_doctor_availability",
+            description="Check real open appointment time slots for a verified doctor on a date (supports 'tomorrow', '3 days later', YYYY-MM-DD).",
+            args_schema=_CheckSlotsInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_get_appointment,
+            name="get_appointment_details",
+            description="Retrieve verified details for an existing appointment by exact Appointment ID (APT-...).",
+            args_schema=_AppointmentIdInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_reschedule_appointment,
+            name="reschedule_patient_appointment",
+            description="Reschedule an existing appointment (by APT-... ID) to a new date and clinic HH:MM slot.",
+            args_schema=_RescheduleInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_cancel_appointment,
+            name="cancel_patient_appointment",
+            description="Cancel an existing confirmed appointment by exact Appointment ID (APT-...).",
+            args_schema=_AppointmentIdInput,
+        ),
+        StructuredTool.from_function(
+            coroutine=_tool_escalate_staff,
+            name="escalate_to_human_staff",
+            description="Provide verified Hospital Care Desk handoff contact when human staff assistance is required.",
+            args_schema=_EscalateInput,
+        ),
+    ]
+
+
+async def run_tool_augmented_turn(
+    *,
+    llm_provider: DualLLMProvider,
+    tools: list[StructuredTool],
+    system_prompt: str,
+    user_messages: list[BaseMessage],
+    max_tool_rounds: int = 2,
+) -> tuple[str, dict[str, Any]]:
+    """Run model-directed tool-calling loop and return (final_text, aggregated_telemetry)."""
+    tool_map = {t.name: t for t in tools}
+    conversation: list[BaseMessage] = [SystemMessage(content=system_prompt), *user_messages]
+
+    total_prompt = 0
+    total_comp = 0
+    total_tokens = 0
+    total_cost = 0.0
+    total_latency = 0
+    used_provider = ""
+    used_model = ""
+
+    for _ in range(max_tool_rounds + 1):
+        res = await llm_provider.ainvoke_with_tools(tools, conversation)
+        msg: AIMessage = res.value
+        total_prompt += res.prompt_tokens
+        total_comp += res.completion_tokens
+        total_tokens += res.total_tokens
+        total_cost += res.estimated_cost_usd
+        total_latency += res.latency_ms
+        used_provider = res.llm_provider
+        used_model = res.llm_model
+
+        tool_calls = getattr(msg, "tool_calls", None) or []
+        conversation.append(msg)
+
+        if not tool_calls:
+            content = getattr(msg, "content", "") or ""
+            if isinstance(content, list):
+                content = "\n".join(
+                    str(p.get("text", p) if isinstance(p, dict) else p) for p in content
+                )
+            return (
+                str(content).strip(),
+                {
+                    "llm_provider": used_provider,
+                    "llm_model": used_model,
+                    "prompt_tokens": total_prompt,
+                    "completion_tokens": total_comp,
+                    "total_tokens": total_tokens,
+                    "estimated_cost_usd": round(total_cost, 6),
+                    "latency_ms": total_latency,
+                },
+            )
+
+        for tc in tool_calls:
+            tc_name = tc.get("name", "")
+            tc_args = tc.get("args") or {}
+            tc_id = tc.get("id") or f"call_{tc_name}"
+            tool_obj = tool_map.get(tc_name)
+            if tool_obj is None:
+                tool_out = json.dumps({"error": f"Unauthorized or unknown tool: {tc_name}"})
+            else:
+                try:
+                    raw_out = await tool_obj.ainvoke(tc_args)
+                    tool_out = str(raw_out)
+                except Exception as exc:
+                    tool_out = json.dumps({"error": f"Tool execution error: {exc}"})
+            conversation.append(ToolMessage(content=tool_out, tool_call_id=tc_id))
+
+    # Synthesize final prose if model exhausted tool rounds without final text
+    final_res = await llm_provider.ainvoke_text(conversation)
+    return (
+        str(final_res.value).strip(),
+        {
+            "llm_provider": final_res.llm_provider or used_provider,
+            "llm_model": final_res.llm_model or used_model,
+            "prompt_tokens": total_prompt + final_res.prompt_tokens,
+            "completion_tokens": total_comp + final_res.completion_tokens,
+            "total_tokens": total_tokens + final_res.total_tokens,
+            "estimated_cost_usd": round(total_cost + final_res.estimated_cost_usd, 6),
+            "latency_ms": total_latency + final_res.latency_ms,
+        },
+    )
