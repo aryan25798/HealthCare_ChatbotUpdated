@@ -1082,7 +1082,8 @@ async def agent3_coordinator_node(
         intake_telemetry: dict[str, Any] = {}
         if need_llm_intake:
             try:
-                today_iso = crud._hospital_today().isoformat()
+                today_obj = crud._hospital_today()
+                today_iso = f"{today_obj.isoformat()} ({today_obj.strftime('%A')})"
                 numbered_docs = ", ".join(
                     f"[{idx + 1}] {d['doctor_name']}" for idx, d in enumerate(active_roster[:25])
                 )
@@ -1138,7 +1139,15 @@ async def agent3_coordinator_node(
                     if clean_llm_time_raw
                     else None
                 )
-                # LLM extraction takes precedence over regex on natural-language / multi-field messages
+                _has_weekday_hint = bool(
+                    re.search(
+                        r"\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b",
+                        user_input,
+                        re.I,
+                    )
+                )
+                # LLM extraction takes precedence over regex on natural-language / multi-field messages,
+                # except deterministic weekday calendar arithmetic where LLMs often miss the current weekday.
                 extracted = IntakeExtraction(
                     wants_doctor_switch=llm_ext.wants_doctor_switch or extracted.wants_doctor_switch,
                     wants_best_doctor=llm_ext.wants_best_doctor or extracted.wants_best_doctor,
@@ -1150,7 +1159,11 @@ async def agent3_coordinator_node(
                     gender=clean_llm_gender or extracted.gender,
                     phone=clean_llm_phone or extracted.phone,
                     email=clean_llm_email or extracted.email,
-                    appointment_date=llm_date or extracted.appointment_date,
+                    appointment_date=(
+                        (extracted.appointment_date or llm_date)
+                        if _has_weekday_hint
+                        else (llm_date or extracted.appointment_date)
+                    ),
                     appointment_time=llm_time or extracted.appointment_time,
                     blood_group=clean_llm_bg or extracted.blood_group,
                     emergency_contact=clean_llm_ec or extracted.emergency_contact,

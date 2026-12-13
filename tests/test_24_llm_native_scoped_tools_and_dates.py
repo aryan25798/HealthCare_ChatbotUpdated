@@ -9,6 +9,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import pytest
 from httpx import AsyncClient
 
+from backend.agents.agent1_orchestrator import agent1_orchestrator_node
+from backend.agents.agent3_coordinator import IntakeExtraction, agent3_coordinator_node
+from backend.agents.state import ClinicalAssessment
 from backend.agents.tools import (
     build_patient_tools,
     parse_relative_or_natural_date,
@@ -17,6 +20,7 @@ from backend.agents.tools import (
 from backend.config import get_settings
 from backend.database import crud
 from backend.database.session import DatabaseManager
+from backend.llm_provider import LLMCallResult
 
 
 def _hospital_today():
@@ -174,3 +178,142 @@ async def test_end_to_end_weekday_booking_with_mid_flow_visiting_hours_interrupt
     assert bb["booking_confirmed"] is True
     assert expected_wed in bb["reply"]
     assert "10:00" in bb["reply"]
+
+    # Also verify same-session APT-<id> cancellation works cleanly via appointment_management scope
+    apt_id = bb["appointment_id"]
+    r_cancel = await client.post("/api/chat", json={"session_id": sid, "message": f"Please cancel {apt_id}"})
+    assert r_cancel.status_code == 200
+    bc = r_cancel.json()
+    assert bc["care_pathway"] == "direct_answer"
+    assert any(t.get("tool") == "cancel_patient_appointment" for t in bc["tool_trace"])
+    assert "cancel" in bc["reply"].lower()
+
+
+@pytest.mark.asyncio
+async def test_deterministic_next_wednesday_beats_wrong_llm_date(tmp_path: Path):
+    """Even when the LLM miscalculates 'next Wednesday' as '2026-12-21', deterministic date wins."""
+    db = DatabaseManager(tmp_path / "ops_date_override.db")
+    await db.init_db()
+    today = _hospital_today()
+    expected_wed = (today + timedelta(days=(2 - today.weekday()) % 7 or 7)).isoformat()
+
+    class _WrongDateLLM:
+        async def ainvoke_structured(self, schema, messages, **kwargs):
+            return LLMCallResult(
+                value=IntakeExtraction(
+                    full_name="Aryan",
+                    age=23,
+                    gender="Male",
+                    phone="+919876543210",
+                    email="aryan@gmail.com",
+                    appointment_date="2026-12-21",
+                    appointment_time="10:00",
+                    confirm_booking=True,
+                ),
+                llm_provider="openai",
+                llm_model="gpt-4o-mini",
+                prompt_tokens=100,
+                completion_tokens=20,
+                total_tokens=120,
+                estimated_cost_usd=0.0,
+                latency_ms=10,
+            )
+
+        async def ainvoke_text(self, messages, **kwargs):
+            return LLMCallResult(
+                value="Confirmed.",
+                llm_provider="openai",
+                llm_model="gpt-4o-mini",
+                prompt_tokens=50,
+                completion_tokens=10,
+                total_tokens=60,
+                estimated_cost_usd=0.0,
+                latency_ms=5,
+            )
+
+        async def astream_text(self, messages, **kwargs):
+            yield ("Confirmed.", {"llm_provider": "openai", "llm_model": "gpt-4o-mini"})
+
+    try:
+        doctor = "Dr. Suryaprakash Reddy, MS (Ortho), DNB"
+        state = {
+            "session_id": "test-date-override",
+            "user_input": (
+                "my name is Aryan age is 23 gender is male phone +919876543210 "
+                "email aryan@gmail.com preferred date is next Wednesday time 10 am"
+            ),
+            "care_pathway": "specialist",
+            "care_type": "Specialised",
+            "speciality_or_issue": "Orthopedics",
+            "workflow_stage": "COLLECTING_PATIENT_DETAILS",
+            "pending_field": "FULL_NAME",
+            "selected_doctor": doctor,
+            "retrieved_doctors": [
+                {
+                    "id": 2,
+                    "doctor_name": doctor,
+                    "speciality": "Orthopedics",
+                    "care_type": "Specialised",
+                }
+            ],
+            "patient_intake": {},
+            "rejected_doctors": [],
+            "guidance_steps": [],
+            "messages": [],
+        }
+        out = await agent3_coordinator_node(
+            state,
+            llm_provider=_WrongDateLLM(),
+            db_manager=db,
+            mcp_client=None,
+        )
+        assert out["booking_confirmed"] is True
+        assert out["patient_intake"]["appointment_date"] == expected_wed
+        assert expected_wed in out["final_response"]
+        if expected_wed != "2026-12-21":
+            assert "2026-12-21" not in out["final_response"]
+        assert "10:00" in out["final_response"]
+    finally:
+        await db.dispose()
+
+
+@pytest.mark.asyncio
+async def test_cancel_apt_id_routes_to_direct_answer_even_if_llm_suggests_human_review():
+    """'Please cancel APT-...' must route to direct_answer tool flow even if LLM sets human_review."""
+
+    class _MisroutingCancelLLM:
+        async def ainvoke_structured(self, schema, messages, **kwargs):
+            return LLMCallResult(
+                value=ClinicalAssessment(
+                    domain_in_scope=True,
+                    domain_category="APPOINTMENT",
+                    intent_category="hospital_info",
+                    conversational_intent="CANCEL_APPOINTMENT",
+                    next_workflow_action="human_review",
+                    wants_human_staff=False,
+                    classification_confidence=0.92,
+                    recommendation_rationale="Simulated wrong human_review action.",
+                ),
+                llm_provider="openai",
+                llm_model="gpt-4o-mini",
+                prompt_tokens=100,
+                completion_tokens=20,
+                total_tokens=120,
+                estimated_cost_usd=0.0,
+                latency_ms=10,
+            )
+
+    state = {
+        "session_id": "test-cancel-route",
+        "user_input": "Please cancel APT-20261213-50AE6B",
+        "messages": [],
+        "clinical_profile": {},
+        "rejected_doctors": [],
+        "retrieved_doctors": [],
+    }
+    out = await agent1_orchestrator_node(state, llm_provider=_MisroutingCancelLLM(), mcp_client=None)
+    assert out["domain_allowed"] is True
+    assert out["care_pathway"] == "direct_answer"
+    assert out["transition_reason"] == "direct_answer:appointment_id_tool"
+    assert out["next_route"] == "agent3_coordinator"
+    assert out["workflow_stage"] == "COMPLAINT_UNDERSTANDING"

@@ -850,6 +850,23 @@ async def agent1_orchestrator_node(
         }
 
     # 9. Patient explicitly requested human hospital staff
+    if re.search(r"\bAPT-[A-Z0-9-]{6,24}\b", user_input, re.I) and not assessment.wants_human_staff:
+        return {
+            "domain_allowed": True,
+            "care_pathway": "direct_answer",
+            "conversational_intent": assessment.conversational_intent,
+            "direct_question_topic": safe_user_input,
+            "workflow_stage": "COMPLAINT_UNDERSTANDING",
+            "response_type": "conversational",
+            "fallback_triggered": False,
+            "transition_reason": "direct_answer:appointment_id_tool",
+            "clinical_assessment": assessment.model_dump(),
+            "classification_confidence": assessment.classification_confidence,
+            "next_route": "agent3_coordinator",
+            "agent_route": "agent1_direct_answer->agent3_coordinator",
+            **telemetry,
+        }
+
     if assessment.wants_human_staff or assessment.next_workflow_action == "human_review":
         return {
             "domain_allowed": True,
