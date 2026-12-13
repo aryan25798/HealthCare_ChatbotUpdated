@@ -98,10 +98,16 @@ export function usePatientSession() {
                     care_type: hist.care_type,
                     speciality_or_issue: hist.speciality_or_issue,
                     mcp_server_used: hist.doctors.length > 0 ? 'recovered_mcp' : null,
-                    doctors: hist.doctors || [],
+                    doctors: hist.response_type === 'doctor_results' ? hist.doctors || [] : [],
                     rejected_doctors: [],
-                    guidance_steps: hist.guidance_steps || [],
+                    guidance_steps: hist.response_type === 'doctor_results' ? hist.guidance_steps || [] : [],
                     selected_doctor: hist.selected_doctor,
+                    selected_doctor_id: hist.selected_doctor_id,
+                    workflow_stage: hist.workflow_stage,
+                    response_type: hist.response_type || 'conversational',
+                    pending_field: hist.pending_field,
+                    pending_question: hist.pending_question,
+                    appointment_draft_status: hist.appointment_draft_status,
                     booking_confirmed: Boolean(hist.appointment_id),
                     appointment_id: hist.appointment_id,
                     fallback_triggered: false,
@@ -252,6 +258,8 @@ export function usePatientSession() {
               meta.fallback_triggered ||
               meta.response_type === 'domain_restriction' ||
               meta.response_type === 'safety_check' ||
+              meta.workflow_stage === 'FOLLOW_UP_REQUIRED' ||
+              meta.workflow_stage === 'CARE_PATHWAY_SELECTION' ||
               meta.workflow_stage === 'WAITING_FOR_PATIENT_PREFERENCE'
             ) {
               setActiveDoctors([])

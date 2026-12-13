@@ -35,6 +35,12 @@ export interface ChatHistoryResponse {
   care_type: 'Specialised' | 'General' | null
   emergency_flag: boolean
   selected_doctor: string | null
+  selected_doctor_id?: string | number | null
+  workflow_stage?: string
+  response_type?: string
+  pending_field?: string | null
+  pending_question?: string | null
+  appointment_draft_status?: string | null
   appointment_id: string | null
 }
 
@@ -51,6 +57,10 @@ export interface ChatResponse {
   rejected_doctors: string[]
   guidance_steps: string[]
   selected_doctor: string | null
+  selected_doctor_id?: string | number | null
+  pending_field?: string | null
+  pending_question?: string | null
+  appointment_draft_status?: string | null
   booking_confirmed: boolean
   appointment_id: string | null
   fallback_triggered: boolean

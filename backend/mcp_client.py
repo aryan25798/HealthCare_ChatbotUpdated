@@ -62,6 +62,33 @@ class MCPClientManager:
         self._cache: dict[str, tuple[float, dict[str, Any]]] = {}
         self._cache_ttl = 30.0
         self._call_semaphore = asyncio.Semaphore(6)
+        self._cache_locks: dict[str, asyncio.Lock] = {
+            "specialties": asyncio.Lock(),
+            "general_issues": asyncio.Lock(),
+        }
+
+    async def _get_cached_meta(
+        self,
+        cache_key: str,
+        server_url: str,
+        tool_name: str,
+        *,
+        use_cache: bool = True,
+    ) -> dict[str, Any]:
+        """Single-flight TTL cache lookup avoiding cold-start MCP stampedes."""
+        now = time.monotonic()
+        cached = self._cache.get(cache_key)
+        if use_cache and cached and (now - cached[0]) < self._cache_ttl:
+            return cached[1]
+        lock = self._cache_locks.setdefault(cache_key, asyncio.Lock())
+        async with lock:
+            now_locked = time.monotonic()
+            cached = self._cache.get(cache_key)
+            if use_cache and cached and (now_locked - cached[0]) < self._cache_ttl:
+                return cached[1]
+            res = await self._call_tool(server_url, tool_name, {})
+            self._cache[cache_key] = (time.monotonic(), res)
+            return res
 
     async def _call_tool(
         self, server_url: str, tool_name: str, arguments: dict[str, Any] | None = None
@@ -118,15 +145,12 @@ class MCPClientManager:
         )
 
     async def list_supported_specialties(self, use_cache: bool = True) -> dict[str, Any]:
-        now = time.monotonic()
-        cached = self._cache.get("specialties")
-        if use_cache and cached and (now - cached[0]) < self._cache_ttl:
-            return cached[1]
-        res = await self._call_tool(
-            self.specialist_url, "list_supported_specialties", {}
+        return await self._get_cached_meta(
+            "specialties",
+            self.specialist_url,
+            "list_supported_specialties",
+            use_cache=use_cache,
         )
-        self._cache["specialties"] = (now, res)
-        return res
 
     async def search_specialists_by_specialties(
         self, speciality_names: list[str], limit_per_specialty: int = 25
@@ -212,13 +236,12 @@ class MCPClientManager:
         )
 
     async def list_supported_issues(self, use_cache: bool = True) -> dict[str, Any]:
-        now = time.monotonic()
-        cached = self._cache.get("general_issues")
-        if use_cache and cached and (now - cached[0]) < self._cache_ttl:
-            return cached[1]
-        res = await self._call_tool(self.general_url, "list_supported_issues", {})
-        self._cache["general_issues"] = (now, res)
-        return res
+        return await self._get_cached_meta(
+            "general_issues",
+            self.general_url,
+            "list_supported_issues",
+            use_cache=use_cache,
+        )
 
     async def list_all_general_physicians(
         self,

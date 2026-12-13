@@ -172,11 +172,15 @@ _ACTIVE_CLINICAL_STAGES = {
     "FOLLOW_UP_REQUIRED",
     "SAFETY_ASSESSMENT",
     "WAITING_FOR_PATIENT_PREFERENCE",
+    "CARE_PATHWAY_SELECTION",
     "CLINICAL_INFORMATION_COLLECTION",
     "CARE_COORDINATION",
     "DOCTOR_DISCOVERY",
+    "DOCTOR_SELECTED",
     "DISPLAYING_DOCTOR_OPTIONS",
     "APPOINTMENT_SELECTION",
+    "APPOINTMENT_IN_PROGRESS",
+    "APPOINTMENT_CONFIRMATION",
     "PATIENT_DETAILS_COLLECTION",
     "BOOKING_REVIEW",
 }
@@ -310,7 +314,19 @@ def validate_domain(
             reason="Human healthcare / hospital request.",
         )
 
-    # 6. Active clinical or booking workflow continuation (e.g. answering "since yesterday", "moderate", or contact info)
+    # 6. Active clinical or booking workflow continuation (e.g. single-field answers like "Aryan", "24", "10 AM")
+    if active_stage in {
+        "DOCTOR_SELECTED",
+        "APPOINTMENT_IN_PROGRESS",
+        "APPOINTMENT_CONFIRMATION",
+        "PATIENT_DETAILS_COLLECTION",
+    }:
+        return DomainValidationResult(
+            allowed=True,
+            category="APPOINTMENT",
+            reason="Active appointment details collection response.",
+        )
+
     if (
         active_stage in _ACTIVE_CLINICAL_STAGES
         or has_active_doctors

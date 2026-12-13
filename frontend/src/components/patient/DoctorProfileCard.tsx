@@ -48,7 +48,11 @@ export function DoctorProfileCard({
   onShowAlternatives,
 }: DoctorProfileCardProps) {
   const { name, creds } = splitNameAndCredentials(doctor.doctor_name)
-  const specialty = doctor.speciality_name || doctor.issue_name || specialityOrIssue
+  const specialty = doctor.speciality_name
+    ? doctor.speciality_name
+    : doctor.issue_name && doctor.issue_name !== 'General Medicine'
+    ? `General Medicine · ${doctor.issue_name}`
+    : specialityOrIssue || 'General Medicine'
 
   const [slotsOpen, setSlotsOpen] = useState(false)
   const [selectedDate, setSelectedDate] = useState(() => getUpcomingDate(1).value)

@@ -103,7 +103,7 @@ class ScriptedChatModel:
                     "a specialist referral whenever needed. Because you reported a severe headache, we simply also ensure there are no emergency warning signs "
                     "requiring urgent assessment before routine scheduling. Let me know if you'd like to proceed with General Physicians."
                 )
-            if "located" in last_text.lower() or "location" in last_text.lower() or "where" in last_text.lower():
+            if "located" in last_text.lower() or "location" in last_text.lower() or "where" in last_text.lower() or "visiting hours" in last_text.lower():
                 return (
                     "Aegis Multi-Specialty Hospital is located at Sector 44 Healthcare Corridor, Gurugram, Haryana 122003 "
                     "(Visiting hours: 10:00 AM to 8:00 PM daily). Please let me know if you have any other hospital questions."
@@ -284,6 +284,7 @@ class ScriptedChatModel:
         had_fever_in_profile = "fever" in profile_block.lower()
         had_knee_in_profile = "knee" in profile_block.lower()
         had_palp_in_profile = "palpitation" in profile_block.lower()
+        had_rash_in_profile = "rash" in profile_block.lower() or "skin" in profile_block.lower()
 
         combined_low = f"{patient_history_text} {profile_block} {latest}".lower()
 
@@ -571,6 +572,7 @@ class ScriptedChatModel:
         complaint_changed = bool(
             re.search(r"\b(actually|instead|different\s+issue|new\s+problem)\b", low_latest)
             or (had_headache_in_profile and any(k in low_latest for k in ("knee", "joint", "ankle", "stomach")))
+            or (had_rash_in_profile and any(k in low_latest for k in ("knee", "joint", "headache", "chest", "stomach")))
             or (had_knee_in_profile and any(k in low_latest for k in ("chest", "palpitation", "rash")))
         )
         refuses = bool(
@@ -691,7 +693,9 @@ class ScriptedChatModel:
                 )
 
         # 7. Unavailable specialties (Dermatology, ENT, Ophthalmology, Pulmonology, etc.)
-        if any(k in active_low for k in ("rash", "skin", "itchy", "eczema", "dermatologist")):
+        if any(k in low_latest for k in ("rash", "skin", "itchy", "eczema", "dermatologist")) or (
+            had_rash_in_profile and not complaint_changed and not direct_req
+        ):
             return ClinicalAssessment(
                 intent_category="specialist",
                 primary_complaint="Skin rash / itching",

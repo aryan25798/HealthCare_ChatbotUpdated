@@ -75,6 +75,20 @@ _BOOKING_SIGNAL_RE = re.compile(
     r"\b\d{4}-\d{2}-\d{2}\b|\b\d{2}:\d{2}\b|@|\bdr\.?\s+[a-z]+)",
     re.I,
 )
+_BEST_DOCTOR_RE = re.compile(
+    r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
+    re.I,
+)
+_CANCEL_BOOKING_RE = re.compile(
+    r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
+    re.I,
+)
+_BOOKING_ACTIVE_STAGES = {
+    "DOCTOR_SELECTED",
+    "APPOINTMENT_IN_PROGRESS",
+    "APPOINTMENT_CONFIRMATION",
+    "PATIENT_DETAILS_COLLECTION",
+}
 _NEW_SYMPTOM_HINT_RE = re.compile(
     r"\b(pain|ache|hedache|fever|cough|cold|vomit|nausea|dizzy|numb|fracture|swelling|swollen|"
     r"rash|itch|skin|burning|acidity|fatigue|earache|headache|migraine|palpitation|"
@@ -142,7 +156,7 @@ RULES:
    - Rejecting specialist without picking GP -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
    - `UNRELATED_QUERY`: vet/animal, coding, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
 3. EMERGENCY & SAFETY: Set `emergency_escalation_required=True` ONLY for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever -> `ask_followup`. Qualitative severity (`mild`/`moderate`/`severe`) or `1-10` suffices; never re-ask `1-10`. Severe 9-10/10 or new vision changes -> `requires_urgent_safety_screening=True`. After SAFETY_ASSESSMENT, "no"/"none"/"nothing" -> `safety_warning_signs_cleared=True`, `conversational_intent='ANSWER_TO_FOLLOW_UP'`, keep specialty/pathway.
-4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; swollen joints/back -> `Orthopedics`; post-meal GI -> `Gastroenterology`; mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False`). Never diagnose."""
+4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; knee/joint/back pain -> `Orthopedics`; post-meal GI -> `Gastroenterology`; mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False`). Never diagnose."""
 
 
 def _symptom_group(text: str) -> str | None:
@@ -177,13 +191,18 @@ def _is_continuation(
     reroute_reason: str | None,
     complaint_changed: bool,
 ) -> tuple[bool, bool]:
-    """Return (is_continuation, wants_doctor_switch) when prior doctor list is active."""
+    """Return (is_continuation, wants_doctor_switch) when prior doctor list or booking draft is active."""
     if reroute_reason or not retrieved_doctors or complaint_changed:
         return (False, False)
 
     # Edge Case #25: If appointment was already confirmed and patient introduces symptoms, start fresh triage
     if state.get("booking_confirmed") and _NEW_SYMPTOM_HINT_RE.search(user_input):
         return (False, False)
+
+    prev_stage = state.get("workflow_stage") or "INITIAL"
+    has_active_booking = (
+        prev_stage in _BOOKING_ACTIVE_STAGES or bool(state.get("pending_field"))
+    ) and not state.get("booking_confirmed")
 
     # Never hijack questions, pathway preferences (GP / specialist rejection), or new warning symptoms!
     if _PREFERENCE_OR_QUESTION_RE.search(user_input) or _NEW_SYMPTOM_HINT_RE.search(user_input):
@@ -197,6 +216,12 @@ def _is_continuation(
 
     if _SWITCH_RE.search(user_input):
         return (True, True)
+
+    if _BEST_DOCTOR_RE.search(user_input) or _CANCEL_BOOKING_RE.search(user_input):
+        return (True, False)
+
+    if has_active_booking:
+        return (True, False)
 
     lowered = user_input.lower()
     for doc in retrieved_doctors:
@@ -537,12 +562,26 @@ async def agent1_orchestrator_node(
         state, user_input, retrieved_doctors, reroute_reason, complaint_changed_heuristic
     )
     if is_cont:
+        if wants_switch:
+            cont_intent = "REQUEST_DIFFERENT_DOCTOR"
+        elif _CANCEL_BOOKING_RE.search(user_input):
+            cont_intent = "CANCEL_APPOINTMENT"
+        elif _BEST_DOCTOR_RE.search(user_input):
+            cont_intent = "REQUEST_BEST_DOCTOR"
+        elif state.get("pending_field"):
+            cont_intent = "ANSWER_TO_PENDING_QUESTION"
+        else:
+            cont_intent = "REQUEST_APPOINTMENT"
         return {
             "domain_allowed": True,
-            "conversational_intent": "REQUEST_DIFFERENT_DOCTOR" if wants_switch else "REQUEST_APPOINTMENT",
+            "conversational_intent": cont_intent,
             "doctor_switch_requested": wants_switch,
             "fallback_triggered": False,
             "prev_workflow_stage": prev_stage,
+            "care_pathway": "doctor_switch" if wants_switch else "appointment_intake",
+            "direct_question_topic": None,
+            "pending_field": state.get("pending_field"),
+            "pending_question": state.get("pending_question"),
             "workflow_stage": (
                 "APPOINTMENT_SELECTION"
                 if wants_switch
@@ -824,6 +863,9 @@ async def agent1_orchestrator_node(
             in {"ASK_CLARIFICATION", "REQUEST_DOCTOR_EXPLANATION"}
             else "conversational"
         )
+        preserving_draft = (
+            prev_stage in _BOOKING_ACTIVE_STAGES or bool(state.get("pending_field"))
+        ) and not state.get("booking_confirmed")
         return {
             "domain_allowed": True,
             "domain_category": "HOSPITAL_OPERATIONS",
@@ -838,9 +880,15 @@ async def agent1_orchestrator_node(
             "prev_workflow_stage": prev_stage,
             "care_disposition": "ROUTINE_CARE",
             "policy_rationale": "Hospital operational or clarification response.",
-            "workflow_stage": "COMPLAINT_UNDERSTANDING"
-            if resp_kind == "conversational"
-            else "CARE_COORDINATION",
+            "workflow_stage": (
+                "PATIENT_DETAILS_COLLECTION"
+                if preserving_draft
+                else (
+                    "COMPLAINT_UNDERSTANDING"
+                    if resp_kind == "conversational"
+                    else "CARE_COORDINATION"
+                )
+            ),
             "response_type": resp_kind,
             "transition_reason": f"direct_answer:{assessment.conversational_intent}",
             "last_user_message": user_input,
@@ -862,6 +910,13 @@ async def agent1_orchestrator_node(
             "rejected_doctors": [],
             "guidance_steps": [],
             "selected_doctor": None,
+            "selected_doctor_id": None,
+            "pending_field": None,
+            "pending_question": None,
+            "extracted_field": None,
+            "appointment_draft_status": "NONE",
+            "unsupported_specialties": [],
+            "target_specialties": [],
             "booking_confirmed": False,
             "appointment_id": None,
         }

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Awaitable, Callable
+from datetime import date, timedelta
 from typing import Any
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -27,6 +28,134 @@ _PHONE_FIND_RE = re.compile(r"(?<!\d)(?:\+?\d[\d\s\-()]{7,14}\d)(?!\d)")
 TokenCallback = Callable[[str], Awaitable[None]]
 StatusCallback = Callable[[str, str], Awaitable[None]]
 IrreversibleCallback = Callable[[], Awaitable[None]]
+
+
+_BEST_DOCTOR_FIND_RE = re.compile(
+    r"\b(best\s+(?:one|doctor|physician|specialist)|top\s+(?:one|doctor|physician)|recommend\s+the\s+best)\b",
+    re.I,
+)
+_CANCEL_BOOKING_FIND_RE = re.compile(
+    r"\b(cancel\s+(?:the\s+)?(?:booking|appointment)|stop\s+booking|abort\s+booking|never\s+mind\s+booking)\b",
+    re.I,
+)
+_MONTH_MAP: dict[str, int] = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
+
+
+def _doctor_id_of(doc: dict[str, Any] | None) -> str | int | None:
+    if not doc:
+        return None
+    for k in ("id", "row_id", "doctor_id", "doctor_name"):
+        if doc.get(k) is not None:
+            return doc[k]
+    return None
+
+
+def _parse_natural_date(text: str) -> str | None:
+    iso_m = _DATE_FIND_RE.search(text)
+    if iso_m:
+        return iso_m.group(0)
+    low = (text or "").lower()
+    today = crud._hospital_today()
+    if re.search(r"\btomorrow\b", low):
+        return (today + timedelta(days=1)).isoformat()
+    if re.search(r"\btoday\b", low):
+        return today.isoformat()
+    m1 = re.search(
+        r"\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b",
+        low,
+    )
+    m2 = re.search(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b",
+        low,
+    )
+    day_num: int | None = None
+    month_num: int | None = None
+    year_num: int | None = None
+    if m1:
+        day_num = int(m1.group(1))
+        month_num = _MONTH_MAP.get(m1.group(2))
+        year_num = int(m1.group(3)) if m1.group(3) else None
+    elif m2:
+        month_num = _MONTH_MAP.get(m2.group(1))
+        day_num = int(m2.group(2))
+        year_num = int(m2.group(3)) if m2.group(3) else None
+    if day_num and month_num:
+        target_year = year_num or today.year
+        try:
+            cand = date(target_year, month_num, day_num)
+            if not year_num and cand < today - timedelta(days=1):
+                cand = date(target_year + 1, month_num, day_num)
+            return cand.isoformat()
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_natural_time(text: str) -> str | None:
+    m24 = _TIME_FIND_RE.search(text)
+    if m24:
+        return f"{int(m24.group(1)):02d}:{int(m24.group(2)):02d}"
+    m12 = re.search(r"\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*(am|pm)\b", text, re.I)
+    if m12:
+        hh = int(m12.group(1))
+        mm = int(m12.group(2) or 0)
+        ampm = m12.group(3).lower()
+        if ampm == "pm" and hh < 12:
+            hh += 12
+        elif ampm == "am" and hh == 12:
+            hh = 0
+        return f"{hh:02d}:{mm:02d}"
+    return None
+
+
+def _qualification_score(doc: dict[str, Any], target_dept: str | None) -> int:
+    name = (doc.get("doctor_name") or "").upper()
+    score = 0
+    spec = (doc.get("speciality_name") or "").lower()
+    if target_dept and spec and target_dept.lower() == spec:
+        score += 10
+    for cred, pts in (("DM", 6), ("MCH", 6), ("FAAN", 5), ("FACC", 5), ("PHD", 4), ("MS", 4), ("DNB", 3), ("MD", 2), ("MBBS", 1)):
+        if re.search(rf"\b{cred}\b", name):
+            score += pts
+    return score
+
+
+async def _select_best_available_doctor(
+    retrieved_doctors: list[dict[str, Any]],
+    rejected_doctors: list[str],
+    speciality_or_issue: str | None,
+    db_manager: DatabaseManager,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Select an eligible active physician using verified qualification & live open slot availability."""
+    candidates = [
+        d for d in retrieved_doctors if d.get("doctor_name") not in rejected_doctors
+    ]
+    if not candidates:
+        return (None, None, None)
+
+    ranked = sorted(
+        candidates,
+        key=lambda d: _qualification_score(d, speciality_or_issue),
+        reverse=True,
+    )
+    check_date = (crud._hospital_today() + timedelta(days=1)).isoformat()
+    async with db_manager.session_factory() as session:
+        for cand in ranked[:8]:
+            try:
+                slots = await crud.get_available_slots(
+                    session, cand["doctor_name"], check_date
+                )
+                open_slots = [s["time"] for s in slots if s.get("available")]
+                if open_slots:
+                    return (cand, check_date, open_slots[0])
+            except ValueError:
+                continue
+    return (ranked[0], None, None)
 
 
 def sanitize_patient_output(text: str, *, booking_confirmed: bool = False) -> str:
@@ -74,14 +203,16 @@ def _regex_fallback_intake(
         )
     )
     email_m = _EMAIL_FIND_RE.search(text)
-    date_m = _DATE_FIND_RE.search(text)
-    time_m = _TIME_FIND_RE.search(text)
+    parsed_date = _parse_natural_date(text)
+    parsed_time = _parse_natural_time(text)
     age_m = _AGE_FIND_RE.search(text)
+    wants_best = bool(_BEST_DOCTOR_FIND_RE.search(text))
+    wants_cancel = bool(_CANCEL_BOOKING_FIND_RE.search(text))
 
     phone_val = None
     for pm in _PHONE_FIND_RE.finditer(text):
         candidate = pm.group(0).strip()
-        if date_m and candidate == date_m.group(0):
+        if parsed_date and candidate == parsed_date:
             continue
         digits = re.sub(r"\D", "", candidate)
         if 8 <= len(digits) <= 15:
@@ -113,13 +244,10 @@ def _regex_fallback_intake(
             else:
                 selected = dname
 
-    time_str = None
-    if time_m:
-        hh, mm = int(time_m.group(1)), int(time_m.group(2))
-        time_str = f"{hh:02d}:{mm:02d}"
-
     return IntakeExtraction(
         wants_doctor_switch=wants_switch,
+        wants_best_doctor=wants_best,
+        wants_cancel_booking=wants_cancel,
         rejected_doctor_names=rejected,
         selected_doctor=selected,
         full_name=name_val,
@@ -127,10 +255,106 @@ def _regex_fallback_intake(
         gender=gender_val,
         phone=phone_val,
         email=email_m.group(0) if email_m else None,
-        appointment_date=date_m.group(0) if date_m else None,
-        appointment_time=time_str,
+        appointment_date=parsed_date,
+        appointment_time=parsed_time,
         confirm_booking=bool(re.search(r"\b(confirm|book|schedule)\b", text, re.I)),
     )
+
+
+def _apply_pending_field_extraction(
+    user_input: str,
+    pending_field: str | None,
+    extracted: IntakeExtraction,
+) -> tuple[IntakeExtraction, list[str], str | None]:
+    """Use pending_field context to interpret concise single-value replies safely with validation."""
+    txt = " ".join((user_input or "").split())
+    low = txt.lower()
+    err: str | None = None
+    updated_fields: list[str] = []
+
+    if extracted.full_name:
+        updated_fields.append("full_name")
+    if extracted.age is not None:
+        updated_fields.append("age")
+    if extracted.gender:
+        updated_fields.append("gender")
+    if extracted.phone:
+        updated_fields.append("phone")
+    if extracted.email:
+        updated_fields.append("email")
+    if extracted.appointment_date:
+        updated_fields.append("appointment_date")
+    if extracted.appointment_time:
+        updated_fields.append("appointment_time")
+
+    if pending_field == "FULL_NAME" and not extracted.full_name and txt and not extracted.wants_cancel_booking and not extracted.wants_doctor_switch:
+        # Clean plain name reply like "Aryan" or "Aryan Sharma"
+        if re.fullmatch(r"[A-Za-z][A-Za-z\s.'-]{1,60}", txt) and not re.search(
+            r"\b(male|female|yes|no|book|schedule|cancel|today|tomorrow)\b", low
+        ):
+            extracted.full_name = txt
+            updated_fields.append("full_name")
+        elif len(txt) < 2 or re.fullmatch(r"[\d\W]+", txt):
+            err = "Please provide the patient's full name (at least 2 letters, for example 'Aryan Sharma')."
+
+    elif pending_field == "AGE" and extracted.age is None and txt:
+        m_age_num = re.search(r"\b(\d{1,3})\b", txt)
+        if m_age_num:
+            age_val = int(m_age_num.group(1))
+            if 0 <= age_val <= 120:
+                extracted.age = age_val
+                updated_fields.append("age")
+            else:
+                err = "Please enter a valid patient age between 0 and 120."
+        else:
+            err = "Please provide the patient's numeric age (for example, 24)."
+
+    elif pending_field == "GENDER" and not extracted.gender and txt:
+        if re.search(r"\b(m|male|man|boy)\b", low):
+            extracted.gender = "Male"
+            updated_fields.append("gender")
+        elif re.search(r"\b(f|female|woman|girl)\b", low):
+            extracted.gender = "Female"
+            updated_fields.append("gender")
+        elif re.search(r"\b(non-binary|nonbinary|other)\b", low):
+            extracted.gender = "Other"
+            updated_fields.append("gender")
+        else:
+            err = "Please specify gender as Male, Female, or Other."
+
+    elif pending_field == "PHONE" and not extracted.phone and txt:
+        digits = re.sub(r"\D", "", txt)
+        if 8 <= len(digits) <= 15:
+            extracted.phone = txt
+            updated_fields.append("phone")
+        else:
+            err = "Please enter a valid phone number containing 8 to 15 digits (for example, +919876543210)."
+
+    elif pending_field == "EMAIL" and not extracted.email and txt:
+        em = _EMAIL_FIND_RE.search(txt)
+        if em:
+            extracted.email = em.group(0)
+            updated_fields.append("email")
+        else:
+            err = "Please provide a valid email address (for example, aryan@example.com)."
+
+    elif pending_field == "APPOINTMENT_DATE" and not extracted.appointment_date and txt:
+        pd = _parse_natural_date(txt)
+        if pd:
+            extracted.appointment_date = pd
+            updated_fields.append("appointment_date")
+        else:
+            err = "Please specify a valid date (for example, tomorrow, 20 December, or YYYY-MM-DD)."
+
+    elif pending_field == "APPOINTMENT_TIME" and not extracted.appointment_time and txt:
+        pt = _parse_natural_time(txt)
+        if pt:
+            extracted.appointment_time = pt
+            updated_fields.append("appointment_time")
+        else:
+            err = "Please specify a valid time slot (for example, 10 AM or 14:30)."
+
+    return (extracted, list(dict.fromkeys(updated_fields)), err)
 
 
 def _format_doctors_summary(
@@ -299,13 +523,19 @@ async def agent3_coordinator_node(
             "messages": [AIMessage(content=reply)],
         }
 
-    # Case 1A: Unavailable specialty department (do NOT silently substitute General Physicians or Cardiology!)
+    # Case 1A: Unavailable specialty department (do NOT silently substitute General Physicians!)
     if care_pathway == "unavailable_specialty" and not retrieved_doctors:
         missing_names = ", ".join(unsupported_specialties) or (speciality_or_issue or "that specialty")
+        can_offer_initial_gp = bool(assessment.get("primary_care_appropriate")) or any(
+            s in {"Dermatology", "ENT", "Ophthalmology"} for s in unsupported_specialties
+        )
         gp_note = (
-            " If you would like an initial primary-care evaluation while arranging external specialist care, "
-            "just let me know and I can check our available General Physicians."
-            if assessment.get("primary_care_appropriate")
+            "\n\nWhile **Aegis** does not have a specialist **"
+            f"{missing_names}** physician in our roster, our **General Medicine** team is available for an initial "
+            "primary-care evaluation (note that a General Physician provides primary care, not specialist "
+            f"{missing_names} expertise). Let me know if you'd like to view available General Medicine physicians, "
+            "or tell me when these symptoms started and whether they are spreading or causing fever."
+            if can_offer_initial_gp
             else ""
         )
         text = sanitize_patient_output(
@@ -319,7 +549,7 @@ async def agent3_coordinator_node(
             f"For urgent symptoms, call **{settings.hospital_emergency_phone}** immediately."
         )
         return {
-            "workflow_stage": "HANDOFF_REQUIRED",
+            "workflow_stage": "CARE_PATHWAY_SELECTION",
             "response_type": "operational_error",
             "retrieved_doctors": [],
             "guidance_steps": [],
@@ -519,10 +749,20 @@ async def agent3_coordinator_node(
                     f"(Visiting hours: {settings.hospital_visiting_hours}). For direct assistance, call our Care Desk at **{settings.hospital_desk_phone}**."
                 )
             telemetry = {}
+        pending_q = state.get("pending_question")
+        pending_f = state.get("pending_field")
+        if workflow_stage == "PATIENT_DETAILS_COLLECTION" and pending_q and not state.get("booking_confirmed"):
+            reply = f"{reply}\n\n*(Continuing your appointment draft — {pending_q})*"
         return {
             "mcp_server_used": "none",
             "show_doctors_in_response": False,
             "show_guidance_in_response": False,
+            "pending_field": pending_f,
+            "pending_question": pending_q,
+            "selected_doctor": selected_doctor,
+            "selected_doctor_id": state.get("selected_doctor_id"),
+            "patient_intake": intake,
+            "appointment_draft_status": state.get("appointment_draft_status") or ("COLLECTING" if pending_f else None),
             "workflow_stage": state.get("workflow_stage") or "CARE_COORDINATION",
             "response_type": resp_kind,
             "stream_emitted": streamed,
@@ -662,25 +902,37 @@ async def agent3_coordinator_node(
             **telemetry,
         }
 
-    # Case 4: Active doctor list continuation (doctor switch OR intake/booking)
+    # Case 4: Active doctor list continuation (doctor switch, best-doctor, cancel, or incremental booking)
+    pending_field = state.get("pending_field")
     is_continuation = (
         state.get("agent_route", "").startswith("agent1_switch")
         or state.get("agent_route", "").startswith("agent1_intake")
         or doctor_switch_requested
+        or bool(pending_field)
     )
     if is_continuation and retrieved_doctors:
         extracted = _regex_fallback_intake(user_input, retrieved_doctors)
-        if not extracted.wants_doctor_switch and not (
-            extracted.full_name and extracted.phone and extracted.email
-        ):
+        extracted, ext_fields_regex, regex_err = _apply_pending_field_extraction(
+            user_input, pending_field, extracted
+        )
+        need_llm_intake = (
+            not extracted.wants_doctor_switch
+            and not extracted.wants_cancel_booking
+            and not extracted.wants_best_doctor
+            and not (pending_field and (ext_fields_regex or regex_err))
+            and not (extracted.full_name and extracted.phone and extracted.email)
+        )
+        if need_llm_intake:
             try:
                 struct_prompt = [
                     SystemMessage(
                         content=(
-                            "Extract any doctor switch request, rejected doctor names, selected doctor name "
+                            "Extract any doctor switch request, best-doctor request, cancel-booking request, "
+                            "rejected doctor names, selected doctor name "
                             "(must match one of the provided doctors), or patient intake details "
                             "(full_name, age, gender, phone, email, appointment_date YYYY-MM-DD, "
                             "appointment_time HH:MM, confirm_booking). "
+                            f"Pending question field: {pending_field or 'none'}. "
                             f"Available doctors: {', '.join(d['doctor_name'] for d in retrieved_doctors[:25])}"
                         )
                     ),
@@ -693,6 +945,10 @@ async def agent3_coordinator_node(
                 extracted = IntakeExtraction(
                     wants_doctor_switch=extracted.wants_doctor_switch
                     or llm_ext.wants_doctor_switch,
+                    wants_best_doctor=extracted.wants_best_doctor
+                    or llm_ext.wants_best_doctor,
+                    wants_cancel_booking=extracted.wants_cancel_booking
+                    or llm_ext.wants_cancel_booking,
                     rejected_doctor_names=extracted.rejected_doctor_names
                     or llm_ext.rejected_doctor_names,
                     selected_doctor=extracted.selected_doctor
@@ -713,6 +969,31 @@ async def agent3_coordinator_node(
                 )
             except Exception:
                 pass
+
+        # Handle explicit booking cancellation
+        if extracted.wants_cancel_booking:
+            cancel_reply = sanitize_patient_output(
+                "I have cancelled your current appointment draft and cleared the temporary booking details. "
+                "Let me know whenever you'd like to select a different physician or start a new request."
+            )
+            return {
+                "selected_doctor": None,
+                "selected_doctor_id": None,
+                "patient_intake": {},
+                "pending_field": None,
+                "pending_question": None,
+                "extracted_field": "cancel_booking",
+                "appointment_draft_status": "CANCELLED",
+                "booking_confirmed": False,
+                "show_doctors_in_response": False,
+                "show_guidance_in_response": False,
+                "workflow_stage": "DOCTOR_DISCOVERY",
+                "response_type": "conversational",
+                "stream_emitted": False,
+                "final_response": cancel_reply,
+                "agent_route": "agent3_booking_cancelled",
+                "messages": [AIMessage(content=cancel_reply)],
+            }
 
         # Handle doctor rejection / switching
         if extracted.wants_doctor_switch or extracted.rejected_doctor_names or doctor_switch_requested:
@@ -758,6 +1039,10 @@ async def agent3_coordinator_node(
             return {
                 "rejected_doctors": rejected_doctors,
                 "selected_doctor": selected_doctor,
+                "selected_doctor_id": state.get("selected_doctor_id") if selected_doctor else None,
+                "pending_field": None,
+                "pending_question": None,
+                "extracted_field": "switch_doctor",
                 "doctor_switch_requested": False,
                 "show_doctors_in_response": True,
                 "show_guidance_in_response": False,
@@ -769,31 +1054,143 @@ async def agent3_coordinator_node(
                 "messages": [AIMessage(content=reply)],
             }
 
-        # Update patient intake fields
+        # Handle "Book with best one" using verified qualifications + live availability
+        best_doc_note = ""
+        selected_doctor_id = state.get("selected_doctor_id")
+        if extracted.wants_best_doctor and not extracted.selected_doctor:
+            best_doc, best_date, best_slot = await _select_best_available_doctor(
+                retrieved_doctors, rejected_doctors, speciality_or_issue, db_manager
+            )
+            if best_doc:
+                selected_doctor = best_doc["doctor_name"]
+                selected_doctor_id = _doctor_id_of(best_doc)
+                avail_phrase = (
+                    f"with live opening on {best_date} at {best_slot}"
+                    if best_date and best_slot
+                    else "in the active hospital roster"
+                )
+                best_doc_note = (
+                    f"Based on verified department match, postgraduate credentials, and live schedule availability, "
+                    f"I have selected **{selected_doctor}** ({avail_phrase}; "
+                    "other qualified physicians from your list remain available anytime if you prefer to switch).\n\n"
+                )
+
+        # Inline field-level validation & update without discarding previously collected details
+        validation_notes: list[str] = []
+        if regex_err:
+            validation_notes.append(regex_err)
+
+        saved_now: list[str] = []
         if extracted.selected_doctor:
             matched = _match_doctor_in_roster(
                 extracted.selected_doctor, retrieved_doctors
             )
             if matched:
+                if selected_doctor and matched != selected_doctor and intake.get("appointment_date") and intake.get("appointment_time"):
+                    # Doctor changed mid-booking -> revalidate live availability before keeping old slot
+                    intake.pop("appointment_time", None)
                 selected_doctor = matched
+                matched_obj = next(
+                    (d for d in retrieved_doctors if d.get("doctor_name") == matched),
+                    None,
+                )
+                selected_doctor_id = _doctor_id_of(matched_obj) or matched
+                saved_now.append("selected_doctor")
         if extracted.full_name:
-            intake["full_name"] = extracted.full_name
+            clean_fn = " ".join(extracted.full_name.split())
+            if len(clean_fn) >= 2:
+                intake["full_name"] = clean_fn
+                saved_now.append("full_name")
         if extracted.age is not None:
-            intake["age"] = extracted.age
+            if 0 <= int(extracted.age) <= 120:
+                intake["age"] = int(extracted.age)
+                saved_now.append("age")
+            else:
+                validation_notes.append("Please enter a valid patient age between 0 and 120.")
         if extracted.gender:
             intake["gender"] = extracted.gender
+            saved_now.append("gender")
         if extracted.phone:
-            intake["phone"] = extracted.phone
+            digits = re.sub(r"\D", "", extracted.phone)
+            if 8 <= len(digits) <= 15:
+                intake["phone"] = " ".join(extracted.phone.split())
+                saved_now.append("phone")
+            else:
+                validation_notes.append("Phone number must contain 8 to 15 digits.")
         if extracted.email:
-            intake["email"] = extracted.email
+            if _EMAIL_FIND_RE.fullmatch(extracted.email.strip()):
+                intake["email"] = extracted.email.strip().lower()
+                saved_now.append("email")
+            else:
+                validation_notes.append("Please provide a valid email address.")
         if extracted.appointment_date:
-            intake["appointment_date"] = extracted.appointment_date
+            cand_date = extracted.appointment_date.strip()
+            try:
+                crud._validate_slot(cand_date, "10:00", enforce_window=True)
+                intake["appointment_date"] = cand_date
+                saved_now.append("appointment_date")
+            except ValueError as exc:
+                validation_notes.append(str(exc))
         if extracted.appointment_time:
-            intake["appointment_time"] = extracted.appointment_time
+            cand_time = extracted.appointment_time.strip()
+            if cand_time in crud.CLINIC_SLOTS:
+                # Check live slot availability if date & doctor are already set
+                slot_free = True
+                if selected_doctor and intake.get("appointment_date"):
+                    try:
+                        async with db_manager.session_factory() as session:
+                            slots = await crud.get_available_slots(
+                                session, selected_doctor, intake["appointment_date"]
+                            )
+                        avail_set = {s["time"] for s in slots if s.get("available")}
+                        if cand_time not in avail_set:
+                            slot_free = False
+                            validation_notes.append(
+                                f"The {cand_time} slot with {selected_doctor} on {intake['appointment_date']} is already booked. "
+                                f"Available slots: {', '.join(sorted(avail_set)[:6]) or 'none remaining on this date'}."
+                            )
+                    except ValueError as exc:
+                        slot_free = False
+                        validation_notes.append(str(exc))
+                if slot_free:
+                    intake["appointment_time"] = cand_time
+                    saved_now.append("appointment_time")
+            else:
+                validation_notes.append(
+                    f"'{cand_time}' is not a valid clinic slot. Available clinic hours: {', '.join(crud.CLINIC_SLOTS[:8])}."
+                )
         if extracted.blood_group:
             intake["blood_group"] = extracted.blood_group
         if extracted.emergency_contact:
             intake["emergency_contact"] = extracted.emergency_contact
+
+        # Determine single ordered next pending field & human-friendly question
+        next_field: str | None = None
+        next_question: str | None = None
+        if not selected_doctor:
+            next_field = "DOCTOR"
+            next_question = "Which doctor from the list would you like to book with?"
+        elif not intake.get("full_name"):
+            next_field = "FULL_NAME"
+            next_question = "May I have the patient's **Full Name**?"
+        elif intake.get("age") is None:
+            next_field = "AGE"
+            next_question = f"Thank you, {intake['full_name']}. What is your **Age**?"
+        elif not intake.get("gender"):
+            next_field = "GENDER"
+            next_question = "What is your **Gender** (Male, Female, or Other)?"
+        elif not intake.get("phone"):
+            next_field = "PHONE"
+            next_question = "Please share your **Phone Number** (and **Email** if convenient)."
+        elif not intake.get("email"):
+            next_field = "EMAIL"
+            next_question = "Please provide your **Email** address."
+        elif not intake.get("appointment_date"):
+            next_field = "APPOINTMENT_DATE"
+            next_question = "Which **appointment date** within the next 30 days would you prefer?"
+        elif not intake.get("appointment_time"):
+            next_field = "APPOINTMENT_TIME"
+            next_question = f"What **time slot** would you prefer on **{intake['appointment_date']}**?"
 
         missing: list[str] = []
         if not intake.get("full_name"):
@@ -826,15 +1223,27 @@ async def agent3_coordinator_node(
                 except ValueError:
                     pass
 
+            err_prefix = (
+                "Notice: " + " ".join(validation_notes) + "\n\n"
+                if validation_notes
+                else ""
+            )
+            remaining_line = "\n- ".join(missing)
             reply = sanitize_patient_output(
-                "Before I can confirm your appointment, please provide the remaining required patient details:\n"
-                + "\n".join(f"- {item}" for item in missing)
-                + slot_hint
-                + "\n\nYou can also click **Select & Book** on any doctor card to complete the guided booking form."
+                f"{best_doc_note}{err_prefix}{next_question or ''}"
+                f"{slot_hint}\n\n"
+                f"Remaining required details:\n- {remaining_line}\n\n"
+                "You can answer one question at a time, send multiple details together, "
+                "or click **Select & Book** on any doctor card."
             )
             return {
                 "selected_doctor": selected_doctor,
+                "selected_doctor_id": selected_doctor_id,
                 "patient_intake": intake,
+                "pending_field": next_field,
+                "pending_question": next_question,
+                "extracted_field": ",".join(saved_now) if saved_now else None,
+                "appointment_draft_status": "COLLECTING",
                 "booking_confirmed": False,
                 "show_doctors_in_response": False,
                 "show_guidance_in_response": False,
@@ -884,7 +1293,12 @@ async def agent3_coordinator_node(
             )
             return {
                 "selected_doctor": selected_doctor,
+                "selected_doctor_id": selected_doctor_id,
                 "patient_intake": intake,
+                "pending_field": None,
+                "pending_question": None,
+                "extracted_field": "booking_confirmed",
+                "appointment_draft_status": "CONFIRMED",
                 "booking_confirmed": True,
                 "appointment_id": appointment.appointment_id,
                 "show_doctors_in_response": False,
@@ -897,12 +1311,17 @@ async def agent3_coordinator_node(
                 "messages": [AIMessage(content=reply)],
             }
         except crud.SlotConflictError as exc:
+            intake.pop("appointment_time", None)
             reply = sanitize_patient_output(
                 f"{exc}\n\nPlease choose another time slot or another doctor from the available roster."
             )
             return {
                 "selected_doctor": selected_doctor,
+                "selected_doctor_id": selected_doctor_id,
                 "patient_intake": intake,
+                "pending_field": "APPOINTMENT_TIME",
+                "pending_question": "What alternate time slot would you prefer?",
+                "appointment_draft_status": "COLLECTING",
                 "booking_confirmed": False,
                 "workflow_stage": "APPOINTMENT_SELECTION",
                 "response_type": "appointment_options",
@@ -918,7 +1337,11 @@ async def agent3_coordinator_node(
             )
             return {
                 "selected_doctor": selected_doctor,
+                "selected_doctor_id": selected_doctor_id,
                 "patient_intake": intake,
+                "pending_field": state.get("pending_field"),
+                "pending_question": state.get("pending_question"),
+                "appointment_draft_status": "COLLECTING",
                 "booking_confirmed": False,
                 "workflow_stage": "PATIENT_DETAILS_COLLECTION",
                 "response_type": "appointment_options",
@@ -953,9 +1376,14 @@ async def agent3_coordinator_node(
             "can assist with dedicated referrals if your consulting physician advises it."
         )
 
+    dept_display = (
+        f"General Medicine ({speciality_or_issue})"
+        if care_type == "General" and speciality_or_issue and speciality_or_issue != "General Medicine"
+        else ("General Medicine" if care_type == "General" else (speciality_or_issue or "Clinical Care"))
+    )
     footer_sections = (
-        f"**Recommended Pre-Consultation Steps ({speciality_or_issue}):**\n{guidance_block}\n\n"
-        f"**Available {speciality_or_issue} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}"
+        f"**Recommended Pre-Consultation Steps ({dept_display}):**\n{guidance_block}\n\n"
+        f"**Available {dept_display} Physicians ({len(remaining_doctors)} available):**\n{doctors_block}"
         f"{ext_note}\n\n"
         "To schedule your appointment, click **Select & Book** on any doctor card (or tell me your preferred doctor, "
         "full name, age, gender, phone, email, date, and time). You can also say *\"show other doctors\"* anytime."
@@ -1014,6 +1442,11 @@ async def agent3_coordinator_node(
     final_text = sanitize_patient_output(f"{intro}\n\n{footer_sections}")
     return {
         "patient_intake": intake,
+        "pending_field": None,
+        "pending_question": None,
+        "extracted_field": None,
+        "selected_doctor_id": None,
+        "appointment_draft_status": "NONE",
         "booking_confirmed": False,
         "appointment_id": None,
         "show_doctors_in_response": True,

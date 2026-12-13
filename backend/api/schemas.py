@@ -38,6 +38,11 @@ class ChatResponse(BaseModel):
     rejected_doctors: list[str] = Field(default_factory=list)
     guidance_steps: list[str] = Field(default_factory=list)
     selected_doctor: str | None = None
+    selected_doctor_id: str | int | None = None
+    pending_field: str | None = None
+    pending_question: str | None = None
+    extracted_field: str | None = None
+    appointment_draft_status: str | None = None
     booking_confirmed: bool = False
     appointment_id: str | None = None
     fallback_triggered: bool = False

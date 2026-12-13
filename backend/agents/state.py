@@ -11,17 +11,27 @@ from pydantic import BaseModel, Field
 ConversationalIntent = Literal[
     "GREETING",
     "NEW_HEALTH_CONCERN",
+    "ADDITIONAL_SYMPTOM",
     "SYMPTOM_INFORMATION",
     "ANSWER_TO_FOLLOW_UP",
+    "ANSWER_TO_PENDING_QUESTION",
     "ASK_CLARIFICATION",
     "CARE_PATHWAY_PREFERENCE",
     "DOCTOR_PREFERENCE",
     "REQUEST_GENERAL_PHYSICIAN",
     "REQUEST_SPECIALIST",
+    "REQUEST_BEST_DOCTOR",
     "REQUEST_ALL_DOCTORS",
     "REQUEST_DIFFERENT_DOCTOR",
     "REQUEST_DOCTOR_EXPLANATION",
     "REQUEST_APPOINTMENT",
+    "PROVIDE_PATIENT_NAME",
+    "PROVIDE_PATIENT_AGE",
+    "PROVIDE_PATIENT_GENDER",
+    "PROVIDE_PHONE",
+    "PROVIDE_EMAIL",
+    "PROVIDE_DATE",
+    "PROVIDE_TIME",
     "CONFIRM_APPOINTMENT",
     "MODIFY_PATIENT_DETAILS",
     "RESCHEDULE_APPOINTMENT",
@@ -38,6 +48,10 @@ WorkflowStage = Literal[
     "DOMAIN_VALIDATION",
     "DOMAIN_RESTRICTED",
     "COLLECTING_SYMPTOMS",
+    "SYMPTOM_INTAKE",
+    "CLINICAL_INFORMATION_GATHERING",
+    "CARE_PATHWAY_SELECTION",
+    "SPECIALTY_SELECTION",
     "SAFETY_ASSESSMENT",
     "EMERGENCY_SCREENING",
     "EMERGENCY_ESCALATION",
@@ -50,15 +64,20 @@ WorkflowStage = Literal[
     "WAITING_FOR_PATIENT_PREFERENCE",
     "CARE_COORDINATION",
     "DOCTOR_DISCOVERY",
+    "DOCTOR_COMPARISON",
+    "DOCTOR_SELECTED",
     "DISPLAYING_DOCTOR_OPTIONS",
     "WAITING_FOR_DOCTOR_SELECTION",
     "APPOINTMENT_SELECTION",
+    "APPOINTMENT_IN_PROGRESS",
     "COLLECTING_PATIENT_DETAILS",
     "PATIENT_DETAILS_COLLECTION",
     "APPOINTMENT_SCHEDULING",
     "BOOKING_REVIEW",
+    "APPOINTMENT_CONFIRMATION",
     "BOOKING_CONFIRMATION",
     "APPOINTMENT_CONFIRMED",
+    "APPOINTMENT_COMPLETED",
     "COMPLETED",
     "HUMAN_ESCALATION",
     "HANDOFF_REQUIRED",
@@ -135,8 +154,13 @@ class HospitalAgentState(TypedDict, total=False):
     rejected_doctors: list[str]
     guidance_steps: list[str]
     selected_doctor: str | None
+    selected_doctor_id: str | int | None
 
     patient_intake: dict[str, Any]
+    pending_field: str | None
+    pending_question: str | None
+    extracted_field: str | None
+    appointment_draft_status: str | None
     booking_confirmed: bool
     appointment_id: str | None
 
@@ -418,6 +442,8 @@ class IntakeExtraction(BaseModel):
     """Agent 3 structured extraction for doctor switching, selection, and intake details."""
 
     wants_doctor_switch: bool = Field(default=False)
+    wants_best_doctor: bool = Field(default=False)
+    wants_cancel_booking: bool = Field(default=False)
     rejected_doctor_names: list[str] = Field(default_factory=list)
     selected_doctor: str | None = Field(default=None)
     full_name: str | None = Field(default=None)
