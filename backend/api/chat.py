@@ -59,6 +59,8 @@ def _emit_turn_transition_log(
         "doctors_returned_count": len(response.doctors),
         "tool_trace": response.tool_trace,
         "retrieved_knowledge_docs": response.retrieved_knowledge_docs,
+        "safety_questions_asked_count": len(result.get("safety_questions_asked") or []),
+        "pending_requests_count": len(result.get("pending_requests") or []),
         "response_type": response.response_type,
         "latency_ms": response.latency_ms,
     }

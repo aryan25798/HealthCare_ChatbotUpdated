@@ -15,6 +15,7 @@ from tests.conftest import ScriptedChatModel
 
 
 def test_fail_fast_when_no_api_keys_configured(monkeypatch):
+    monkeypatch.setattr("backend.llm_provider.load_dotenv", lambda *a, **kw: False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -27,6 +28,7 @@ def test_fail_fast_when_no_api_keys_configured(monkeypatch):
 
 
 def test_provider_selection_modes(monkeypatch):
+    monkeypatch.setattr("backend.llm_provider.load_dotenv", lambda *a, **kw: False)
     # Gemini only in auto mode
     monkeypatch.setenv("GEMINI_API_KEY", "gem-key")
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)

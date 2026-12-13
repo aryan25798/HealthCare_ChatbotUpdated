@@ -122,6 +122,10 @@ class HospitalAgentState(TypedDict, total=False):
     clinical_profile: dict[str, Any]
     clinical_assessment: dict[str, Any]
     intake_turn_count: int
+    pending_clinical_question: str | None
+    safety_questions_asked: list[str]
+    safety_answers: list[dict[str, str]]
+    pending_requests: list[str]
     direct_doctor_request: bool
     stream_emitted: bool
     show_doctors_in_response: bool
@@ -397,6 +401,39 @@ class ClinicalAssessment(BaseModel):
     ] = Field(
         default="ask_followup",
         description="Recommended next orchestration step.",
+    )
+    temperature_value: str | None = Field(
+        default=None,
+        description="Reported numeric body temperature (e.g. '102', '38.9') — NEVER put temperature in reported_severity.",
+    )
+    temperature_unit: Literal["F", "C", "unknown"] | None = Field(
+        default=None,
+        description="Temperature unit ('F', 'C', or 'unknown' if patient omitted the unit).",
+    )
+    weakness_type: Literal[
+        "none",
+        "generalized_fatigue",
+        "focal_limb",
+        "difficulty_standing_walking",
+        "unclear",
+    ] = Field(
+        default="none",
+        description=(
+            "Characterize weakness: 'generalized_fatigue' (mild/general tiredness, e.g. 'weak little bit'), "
+            "'focal_limb' (one-sided or arm/leg weakness), 'difficulty_standing_walking', 'unclear' (bare 'yes weakness'), or 'none'."
+        ),
+    )
+    ambiguous_service_request: str | None = Field(
+        default=None,
+        description="Set (e.g. 'surgeon') when patient asks for an ambiguous specialty/surgeon without specifying body part or condition.",
+    )
+    secondary_request_to_remember: str | None = Field(
+        default=None,
+        description="Unresolved prior or parallel request to preserve across topic changes (e.g. 'surgeon appointment').",
+    )
+    answering_pending_question: bool = Field(
+        default=False,
+        description="True when the latest message directly answers Pending Clinical Question Asked Previously.",
     )
 
 

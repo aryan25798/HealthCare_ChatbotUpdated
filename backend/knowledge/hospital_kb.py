@@ -113,6 +113,48 @@ def _build_knowledge_corpus() -> tuple[KnowledgeDocument, ...]:
             ),
         ),
         KnowledgeDocument(
+            doc_id="KB-SURG-01",
+            category="hospital_departments",
+            title="Surgical Specialty Clarification & Verified Department Scope",
+            version="2026.12.1",
+            access_level="patient",
+            clinical_review_status="approved_hospital_ops",
+            tags=(
+                "surgeon", "surgery", "surgical", "operation", "procedure",
+                "orthopedics", "cardiology", "neurology", "gastroenterology",
+                "plastic", "general surgery", "ent", "ophthalmology",
+            ),
+            content=(
+                "Surgical requests span multiple specialties depending on the body part or condition — always clarify "
+                "which condition or body part is involved rather than assuming one surgical department. "
+                f"Active online specialist departments at {cfg.hospital_name} are Cardiology, Neurology, Orthopedics "
+                "(including joint, bone, knee, and spine surgical evaluation), and Gastroenterology, alongside General Medicine. "
+                "Unlisted surgical specialties (such as General Surgery, Plastic Surgery, ENT, or Ophthalmic Surgery) are not "
+                f"registered for direct online booking; disclose that limitation honestly and offer our Care Desk ({cfg.hospital_desk_phone}) "
+                "or verified initial evaluation when clinically appropriate."
+            ),
+        ),
+        KnowledgeDocument(
+            doc_id="KB-FEVER-01",
+            category="triage_safety_guidance",
+            title="Fever & Weakness Safety Coordination Guidance",
+            version="2026.12.1",
+            access_level="patient",
+            clinical_review_status="pending_clinician_review",
+            tags=(
+                "fever", "temperature", "102", "high fever", "weakness", "fatigue",
+                "tiredness", "weak", "red flags", "chills", "hydration",
+            ),
+            content=(
+                "Fever & Weakness Coordination Policy (Pending Clinician Sign-Off): "
+                "(1) Confirm body temperature units (°F vs °C) when omitted or uncertain; "
+                "(2) Distinguish general mild tiredness/fatigue from focal limb weakness or inability to stand/walk; "
+                "(3) Never falsely classify high fever (>=102°F / >=38.9°C) with weakness as safe or routine solely because "
+                "initial emergency warning signs were denied — recommend prompt same-day physician evaluation and immediate emergency care "
+                f"({cfg.hospital_emergency_phone}) if breathing trouble, stiff neck, confusion, focal weakness, or inability to keep fluids down develops."
+            ),
+        ),
+        KnowledgeDocument(
             doc_id="KB-PATH-01",
             category="referral_pathways",
             title="Clinical Care-Pathway & Referral Routing Policy",

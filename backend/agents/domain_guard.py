@@ -161,9 +161,10 @@ _HEALTHCARE_ALLOW_RE = re.compile(
     r"fracture|sprain|arthritis|ortho|swollen|rash|itch|skin|allergy|allergic|fatigue|tired|weakness|swelling|"
     r"ear|eye|vision|weight|urinary|thyroid|diabetes|staff|reception|"
     r"doctor|physician|specialist|cardiolog|neurolog|orthoped|gastroenterolog|dermatolog|ophthalmolog|"
-    r"ent|pulmonolog|urolog|gynecolog|endocrinolog|general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b|"
+    r"ent|pulmonolog|urolog|gynecolog|endocrinolog|surgeon|surgery|surgical|general\s+physician|general\s+medicine|family\s+doctor|normal\s+doctor|\bgp\b|"
     r"appointment|book|schedule|reschedule|cancel|available|availability|slot|slots|clinic|hospital|"
     r"location|located|address|triage|consult|consultation|visiting\s+hours|care\s+desk|medical|health|sick|ill|unwell|"
+    r"weak|tired|temperature|thermometer|"
     r"feeling\s+bad|feeling\s+sick|infection|injury|bleeding|cramp|chills|burning|urine|earache|"
     r"blurred\s+vision|medicine|medication|prescri|diagnos|dog\s+bite|cat\s+bite|pet\s+scan|cat\s+scan"
     r")\b",
@@ -184,7 +185,8 @@ _BOOKING_CONTINUATION_HINT_RE = re.compile(
 _CLINICAL_FOLLOWUP_HINT_RE = re.compile(
     r"\b(since|for\s+\d+|yesterday|today|morning|night|days?|weeks?|hours?|months?|"
     r"mild|moderate|severe|constant|continuous|intermittent|comes\s+and\s+goes|on\s+and\s+off|"
-    r"better|worse|worsening|throbbing|sharp|dull|yes|no|not\s+really|none|skip)\b",
+    r"better|worse|worsening|throbbing|sharp|dull|yes|no|not\s+really|none|skip|"
+    r"weak|little\s+bit|no\s+emergency|nothing|\d{2,3}(?:\.\d)?\s*(?:f|c|°f|°c)?)\b",
     re.I,
 )
 

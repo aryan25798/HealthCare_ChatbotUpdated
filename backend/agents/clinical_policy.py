@@ -79,10 +79,31 @@ _SELF_HARM_RE = re.compile(
     re.I,
 )
 _SEVERE_PAIN_RE = re.compile(
-    r"(?<![/\d])(?:9|10)\s*(?:/\s*10)?\b(?!\s*(?:am|pm|days?|weeks?|months?|years?|minutes?|hours?))|"
+    r"(?<![/\d])(?:9|10)\s*(?:/\s*10)?\b(?!\s*(?:°|deg|f\b|c\b|am|pm|days?|weeks?|months?|years?|minutes?|hours?))|"
     r"\bworst\s+(?:pain|headache)\b|\bunbearable\b",
     re.I,
 )
+
+
+def _parse_temperature_f(
+    value: str | None, unit: str | None
+) -> tuple[float | None, bool]:
+    """Return (temp_in_fahrenheit, is_unit_uncertain) from reported temperature text."""
+    if not value:
+        return (None, False)
+    m = re.search(r"(\d{2,3}(?:\.\d+)?)", str(value))
+    if not m:
+        return (None, False)
+    try:
+        num = float(m.group(1))
+    except ValueError:
+        return (None, False)
+    u = (unit or "").strip().upper()
+    if 95.0 <= num <= 110.0 and u in {"", "UNKNOWN", "F"}:
+        return (num, u != "F")
+    if 35.0 <= num <= 43.0 and u in {"", "UNKNOWN", "C"}:
+        return (round(num * 9.0 / 5.0 + 32.0, 2), u != "C")
+    return (None, False)
 
 
 def _norm_set(items: list[str] | tuple[str, ...] | None) -> list[str]:
@@ -120,6 +141,10 @@ def evaluate_clinical_policy(
     safety_warning_signs_cleared: bool = False,
     patient_preference: str | None = None,
     user_input: str = "",
+    temperature_value: str | None = None,
+    temperature_unit: str | None = None,
+    weakness_type: str | None = None,
+    safety_questions_asked: list[str] | None = None,
 ) -> PolicyDecision:
     """Apply deterministic hospital safety criteria to extracted clinical facts.
 
@@ -136,6 +161,12 @@ def evaluate_clinical_policy(
         if not any(d in s or s in d for d in denied)
     ]
     active_blob = " | ".join(active)
+    asked_set = {
+        str(x).strip().lower()
+        for x in (safety_questions_asked or ())
+        if str(x).strip()
+    }
+    temp_f, unit_uncertain = _parse_temperature_f(temperature_value, temperature_unit)
 
     has_headache = _has_term(active, ("headache", "hedache", "migraine"))
     has_fever = _has_term(active, ("fever", "pyrexia", "high temperature"))
@@ -154,7 +185,9 @@ def evaluate_clinical_policy(
         or "heart attack" in active_blob
         or "crushing" in active_blob
     )
-    has_neuro_red = bool(_NEURO_EMERGENCY_RE.search(active_blob))
+    has_neuro_red = bool(_NEURO_EMERGENCY_RE.search(active_blob)) or (
+        weakness_type == "focal_limb"
+    )
     has_meningitis_red = bool(_MENINGITIS_RED_FLAGS_RE.search(active_blob))
     has_dyspnea_red = bool(_DYSPNEA_RE.search(active_blob))
     has_bleeding_red = bool(_BLEEDING_TRAUMA_RE.search(active_blob))
@@ -177,6 +210,10 @@ def evaluate_clinical_policy(
         emergency_cat = "Severe Airway / Breathing Distress"
     elif has_headache and has_fever and (has_meningitis_red or has_thunderclap_onset):
         emergency_cat = "Acute Neurological / Infectious Emergency Criteria Met"
+    elif weakness_type == "difficulty_standing_walking" and (has_fever or has_headache):
+        emergency_cat = "Acute Neurological / Urgent Emergency Criteria Met"
+    elif has_fever and temp_f is not None and temp_f >= 105.0:
+        emergency_cat = "Hyperpyrexia / Severe High Fever"
 
     if emergency_cat:
         override = (
@@ -196,7 +233,12 @@ def evaluate_clinical_policy(
 
     # 3. Combination: Headache + Fever WITHOUT known neck stiffness/confusion/neuro red flags
     sev_str = (reported_severity or "").strip()
-    is_severe_rating = bool(sev_str and _SEVERE_PAIN_RE.search(sev_str))
+    is_temp_duplicate = bool(
+        temperature_value and sev_str and sev_str.rstrip("°fFcC ") == str(temperature_value).strip()
+    )
+    is_severe_rating = bool(
+        sev_str and not is_temp_duplicate and _SEVERE_PAIN_RE.search(sev_str)
+    )
 
     if has_headache and has_fever:
         missing_safety: list[str] = []
@@ -257,6 +299,71 @@ def evaluate_clinical_policy(
             disposition="ROUTINE_CARE",
             rationale="Headache and fever screened without emergency or severe-urgency warning signs.",
             policy_override=llm_over_escalated_override,
+        )
+
+    # 3B. Ambiguous weakness characterization (never guess mild vs focal neurological weakness)
+    has_ambiguous_weakness = (
+        weakness_type == "unclear"
+        or (
+            "weakness" in active_blob
+            and weakness_type not in {"generalized_fatigue", "none", None}
+            and "weakness" not in denied_blob
+        )
+    )
+    if (
+        has_ambiguous_weakness
+        and "weakness_characterization" not in asked_set
+        and not safety_warning_signs_cleared
+    ):
+        return PolicyDecision(
+            disposition="NEEDS_MORE_INFORMATION",
+            rationale="Need to clarify whether weakness is generalized fatigue or focal/functional.",
+            missing_safety_fields=("weakness_characterization",),
+            recommended_questions=(
+                "Is the weakness general body tiredness, or is it affecting one arm or leg or making it hard to stand or walk?",
+            ),
+            policy_override=llm_over_escalated_override,
+            requires_safety_screening_ui=False,
+        )
+
+    # 3C. High fever (>= 102 F / 38.9 C) or fever + weakness:
+    # Confirm temperature unit / fever red flags once, and NEVER downgrade to ROUTINE_CARE.
+    has_high_fever_or_weakness = has_fever and (
+        (temp_f is not None and temp_f >= 102.0)
+        or weakness_type == "generalized_fatigue"
+        or ("weakness" in active_blob and "weakness" not in denied_blob)
+    )
+    if has_high_fever_or_weakness:
+        red_flags_covered = (
+            "fever_red_flags" in asked_set
+            or safety_screened
+            or safety_warning_signs_cleared
+        )
+        if not red_flags_covered:
+            q_fever = (
+                f"To confirm, is {temperature_value} in °F? Also, do you have any trouble breathing, stiff neck, confusion, rash, or trouble keeping fluids down?"
+                if unit_uncertain and temperature_value
+                else "Do you have any trouble breathing, stiff neck, confusion, rash, or trouble keeping fluids down?"
+            )
+            return PolicyDecision(
+                disposition="NEEDS_MORE_INFORMATION",
+                rationale=(
+                    "High fever or fever with weakness requires confirming temperature units "
+                    "and targeted infectious/neurological red-flag screening."
+                ),
+                missing_safety_fields=("fever_red_flags",),
+                recommended_questions=(q_fever,),
+                policy_override=llm_over_escalated_override,
+                requires_safety_screening_ui=False,
+            )
+        return PolicyDecision(
+            disposition="URGENT_CLINICAL_ASSESSMENT",
+            rationale=(
+                "No emergency warning signs were reported, but high fever with weakness "
+                "still warrants prompt same-day evaluation by a physician."
+            ),
+            policy_override=llm_over_escalated_override,
+            requires_safety_screening_ui=False,
         )
 
     # 4. High-severity pain (e.g. 9-10/10 headache) or newly emerging blurred vision / neuro screening

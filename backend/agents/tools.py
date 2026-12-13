@@ -570,7 +570,11 @@ def build_patient_tools(
 
 _SCOPE_APPT_RE = re.compile(r"\bAPT-[A-Z0-9-]{6,24}\b", re.I)
 _SCOPE_APPT_ACT_RE = re.compile(r"\b(reschedule|cancel|appointment\s+details|my\s+appointment|booking\s+status)\b", re.I)
-_SCOPE_DEPT_RE = re.compile(r"\b(departments?|what\s+services|services\s+available|specialties\s+(?:available|offered))\b", re.I)
+_SCOPE_DEPT_RE = re.compile(
+    r"\b(departments?|what\s+services|services\s+available|specialties\s+(?:available|offered)|"
+    r"surgeon|surgery|surgical)\b",
+    re.I,
+)
 _SCOPE_AVAIL_RE = re.compile(r"\b(available\s+slots?|open\s+slots?|slot\s+availability|slots?\s+(?:for|on)|free\s+on)\b", re.I)
 
 

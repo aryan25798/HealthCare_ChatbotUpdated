@@ -176,7 +176,7 @@ def _instantiate_chat_model(spec: ProviderSpec, *, temperature: float = 0.2) -> 
             model=spec.model,
             google_api_key=spec.api_key,
             temperature=temperature,
-            max_retries=1,
+            max_retries=2,
         )
     if spec.provider == "openai":
         from langchain_openai import ChatOpenAI
@@ -185,7 +185,7 @@ def _instantiate_chat_model(spec: ProviderSpec, *, temperature: float = 0.2) -> 
             model=spec.model,
             api_key=SecretStr(spec.api_key),
             temperature=temperature,
-            max_retries=1,
+            max_retries=2,
         )
     raise LLMConfigurationError(f"Unsupported provider: {spec.provider}")
 
@@ -366,11 +366,15 @@ class DualLLMProvider:
         if isinstance(result, dict) and "parsed" in result:
             parsed = result["parsed"]
             raw_msg = result.get("raw")
-            if parsed is None and result.get("parsing_error") is not None:
-                raise result["parsing_error"]
+            if parsed is None:
+                if result.get("parsing_error") is not None:
+                    raise result["parsing_error"]
+                raise ValueError(f"Structured output {schema.__name__} returned parsed=None")
             prompt_tok, comp_tok, total_tok = _extract_tokens(raw_msg)
         else:
             parsed = result
+            if parsed is None:
+                raise ValueError(f"Structured output {schema.__name__} returned None")
             prompt_tok, comp_tok, total_tok = _extract_tokens(result)
 
         return LLMCallResult(

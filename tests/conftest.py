@@ -79,31 +79,51 @@ class ScriptedChatModel:
         model_tag = self.provider_tag
         self.calls.append({"kind": "text", "input": last_text})
 
-        if "Conduct a focused, calm clinical safety check" in sys_text or "sudden explosive onset, fever with neck stiffness" in sys_text:
+        if (
+            "Conduct a focused, calm clinical safety check" in sys_text
+            or "symptom-tailored safety check" in sys_text
+            or "sudden explosive onset, fever with neck stiffness" in sys_text
+        ):
             prefix = (
                 "I understand your preference to consult a General Physician, and I can help coordinate that once we ensure it is safe. "
-                if "preference to consult a general physician" in sys_text.lower()
+                if (
+                    "preference to consult a general physician" in sys_text.lower()
+                    or "preference for a general physician" in sys_text.lower()
+                )
                 else ""
             )
             return (
                 prefix
-                + "Because you reported severe symptoms, urgent clinical evaluation may be warranted before routine scheduling. "
-                "Could you let me know right now if you are experiencing any emergency warning signs such as sudden explosive onset, "
-                "fever with neck stiffness, blurred vision, confusion, fainting, weakness, or a recent head injury? "
-                "If any of these apply, please seek immediate emergency care."
+                + "Before routine scheduling, please confirm if you have any emergency warning signs "
+                "such as sudden explosive onset, vision changes, confusion, fainting, neck stiffness with fever, or focal limb weakness. "
+                "If any apply, seek emergency care immediately."
             )
-        if "declined the previously suggested specialist department" in sys_text:
+        if (
+            "declined the previously suggested specialist department" in sys_text
+            or "declined the suggested specialist department" in sys_text
+        ):
             return (
                 "I completely understand — I will not repeat the Neurology recommendation. "
-                "Would you prefer to connect with our General Physician team for an initial consultation, explore a different department, or speak with our Care Desk?"
+                "Would you prefer our General Physician team for an initial consultation, another department, or our Care Desk?"
             )
-        if "Question / Request to address directly:" in sys_text:
+        if "Question / Request to address directly:" in sys_text or "Question / Request:" in sys_text:
             if "general physician" in last_text.lower() or "gp" in last_text.lower():
                 return (
-                    "There is no problem with our General Physician team. A General Physician can evaluate many general health concerns and coordinate "
-                    "a specialist referral whenever needed. Because you reported a severe headache, we simply also ensure there are no emergency warning signs "
-                    "requiring urgent assessment before routine scheduling. Let me know if you'd like to proceed with General Physicians."
+                    "There is no problem with our General Physician team — they evaluate general health concerns and coordinate "
+                    "specialist referrals when needed. Let me know if you'd like to proceed with General Physicians."
                 )
+            if "what to do next" in last_text.lower() or "no no emergency" in last_text.lower() or "weak little bit" in last_text.lower():
+                urgent_part = (
+                    "Because you have a high fever with weakness, please arrange a prompt same-day evaluation by selecting one of the physicians above."
+                    if "URGENT_CLINICAL_ASSESSMENT" in sys_text
+                    else "You can select any physician above to schedule an evaluation, and seek emergency care if severe symptoms worsen."
+                )
+                req_part = (
+                    " Whenever you're ready, let me know which condition your earlier surgeon appointment is for."
+                    if "surgeon appointment" in sys_text.lower()
+                    else ""
+                )
+                return f"{urgent_part}{req_part}"
             if "located" in last_text.lower() or "location" in last_text.lower() or "where" in last_text.lower() or "visiting hours" in last_text.lower():
                 return (
                     "Aegis Multi-Specialty Hospital is located at Sector 44 Healthcare Corridor, Gurugram, Haryana 122003 "
@@ -114,8 +134,8 @@ class ScriptedChatModel:
                     "You already have the matching doctors displayed above — please select any preferred physician or let me know if you'd like a different department."
                 )
             return "I am glad to clarify: Aegis Multi-Specialty Hospital provides both General Physicians and Specialist teams; let me know how you prefer to proceed."
-        if "Stage 1–2 patient intake" in sys_text:
-            m = re.search(r"Recommended targeted question to ask:\s*(.+)", sys_text)
+        if "Stage 1–2 patient intake" in sys_text or "Targeted question to ask" in sys_text:
+            m = re.search(r"(?:Recommended targeted question to ask|Targeted question to ask[^:]*):\s*(.+)", sys_text)
             q = (
                 m.group(1).strip()
                 if m
@@ -517,6 +537,54 @@ class ScriptedChatModel:
                 next_workflow_action="route_primary_care",
             )
 
+        # 1.9 Surgical requests: ambiguous vs knee surgery vs plastic surgery vs heart/brain/stomach surgery
+        if re.search(r"\b(surgeon|surgery|surgical)\b", low_latest) and not any(
+            k in low_latest
+            for k in ("knee", "joint", "spine", "back", "orthoped", "plastic", "heart", "cardiac", "brain", "neuro", "stomach", "abdom", "gastro")
+        ):
+            return ClinicalAssessment(
+                conversational_intent="ASK_CLARIFICATION",
+                intent_category="insufficient_information",
+                primary_complaint=latest,
+                ambiguous_service_request="surgeon",
+                secondary_request_to_remember="surgeon appointment",
+                primary_care_appropriate=False,
+                additional_information_required=True,
+                follow_up_questions=["Certainly. Which condition or body part do you need surgery for?"],
+                classification_confidence=0.72,
+                next_workflow_action="ask_followup",
+            )
+        if re.search(r"\b(knee|joint|hip|shoulder|spine|back|orthoped\w*)\s+(?:surgery|surgeon)\b", low_latest) or (
+            "surgeon" in profile_block.lower() and any(k in low_latest for k in ("knee", "joint", "spine", "shoulder"))
+        ):
+            return ClinicalAssessment(
+                conversational_intent="REQUEST_SPECIALIST",
+                intent_category="direct_doctor_request",
+                primary_complaint=latest,
+                possible_specialties=["Orthopedics"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.90,
+                complaint_changed=True,
+                recommendation_rationale="evaluating orthopedic surgical concerns with our Orthopedics team.",
+                next_workflow_action="route_specialist",
+            )
+        if re.search(r"\b(plastic|cosmetic|reconstructive)\s+(?:surgery|surgeon)\b", low_latest) or (
+            "surgeon" in profile_block.lower() and any(k in low_latest for k in ("plastic", "cosmetic", "skin graft"))
+        ):
+            return ClinicalAssessment(
+                conversational_intent="REQUEST_SPECIALIST",
+                intent_category="specialist",
+                primary_complaint=latest,
+                possible_specialties=["Plastic Surgery"],
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.88,
+                complaint_changed=True,
+                recommendation_rationale="evaluation with Plastic Surgery.",
+                next_workflow_action="route_specialist",
+            )
+
         # 2. Reroute after general miss
         if reroute_mode:
             return ClinicalAssessment(
@@ -610,6 +678,63 @@ class ScriptedChatModel:
                 additional_information_required=False,
                 classification_confidence=0.95,
                 next_workflow_action="hospital_info",
+            )
+
+        # 3.15 Active fever context replies: "From last 2 days", "102", "Yes weakness", "No", "What to do next?", "No no emergency things", "Weak little bit"
+        m_temp = re.fullmatch(r"\s*(9[4-9](?:\.\d)?|10[0-9](?:\.\d)?|110(?:\.\d)?|3[5-9](?:\.\d)?|4[0-3](?:\.\d)?)\s*[.!?]?\s*", low_latest)
+        if m_temp and had_fever_in_profile:
+            return ClinicalAssessment(
+                conversational_intent="ANSWER_TO_FOLLOW_UP",
+                intent_category="primary_care",
+                primary_complaint="Fever",
+                active_symptoms=["fever"],
+                temperature_value=m_temp.group(1),
+                temperature_unit="unknown",
+                answering_pending_question=True,
+                primary_care_appropriate=True,
+                primary_care_issue="Fever",
+                additional_information_required=False,
+                classification_confidence=0.88,
+                next_workflow_action="route_primary_care",
+            )
+        if had_fever_in_profile and (
+            re.search(r"\b(weakness|weak\s+little\s+bit|little\s+bit\s+weak|yes\s+weakness)\b", low_latest)
+            or re.fullmatch(r"\s*(?:no|nope|no\s+no\s+emergency\s+things?)[.!?]?\s*", low_latest)
+        ):
+            if re.search(r"\bweak\s+little\s+bit\b|\blittle\s+bit\s+weak\b", low_latest):
+                wtype = "generalized_fatigue"
+                cleared = False
+            elif re.search(r"\bweak(?:ness)?\b", low_latest):
+                wtype = "unclear"
+                cleared = False
+            else:
+                wtype = "none"
+                cleared = True
+            return ClinicalAssessment(
+                conversational_intent="ANSWER_TO_FOLLOW_UP",
+                intent_category="primary_care",
+                primary_complaint="Fever",
+                active_symptoms=["fever"] if wtype == "none" else ["fever", "weakness"],
+                weakness_type=wtype,
+                answering_pending_question=True,
+                safety_warning_signs_cleared=cleared,
+                primary_care_appropriate=True,
+                primary_care_issue="Fever",
+                additional_information_required=False,
+                classification_confidence=0.86,
+                next_workflow_action="route_primary_care",
+            )
+        if re.search(r"\bwhat\s+to\s+do\s+next\b", low_latest):
+            return ClinicalAssessment(
+                domain_in_scope=True,
+                domain_category="HOSPITAL_OPERATIONS",
+                conversational_intent="ASK_CLARIFICATION",
+                intent_category="hospital_info",
+                direct_question_to_answer=latest,
+                primary_care_appropriate=False,
+                additional_information_required=False,
+                classification_confidence=0.92,
+                next_workflow_action="answer_question",
             )
 
         # 3.2 Safety screening clearance ("no warning signs", "no vision changes", "no fever")
@@ -747,7 +872,7 @@ class ScriptedChatModel:
 
         # Extract attributes in latest turn or combined context
         duration_m = re.search(
-            r"\b(3\s+months|three\s+months|2\s+months|since\s+yesterday|yesterday|since\s+morning|for\s+\d+\s+(?:days?|weeks?|months?)|3\s+days|several\s+weeks)\b",
+            r"\b(3\s+months|three\s+months|2\s+months|since\s+yesterday|yesterday|since\s+morning|(?:for|last|from\s+last)\s+\d+\s+(?:days?|weeks?|months?)|\d+\s+(?:days?|weeks?|months?)|several\s+weeks)\b",
             combined_low,
         )
         severity_m = re.search(r"\b(mild|moderate|severe|throbbing|sharp|badly|intense|intense)\b", combined_low)
@@ -1086,10 +1211,17 @@ class ScriptedChatModel:
                 or had_fever_in_profile
                 or (duration_m and severity_m)
             )
+            # In scripted tests: if patient gave bare fever ("I am suffering from fever.") -> duration ("From last 2 days.") without severity/temp, ask temperature!
+            has_temp_in_profile = "temperature_value" in profile_block.lower()
+            if issue == "Fever" and had_fever_in_profile and not (
+                severity_m or m_temp or has_temp_in_profile or direct_req or refuses or "fatigue" in active_low or "chills" in active_low
+            ):
+                has_pc_details = False
             if has_pc_details:
                 return ClinicalAssessment(
                     intent_category="direct_doctor_request" if direct_req else "primary_care",
-                    primary_complaint=latest,
+                    primary_complaint=issue,
+                    active_symptoms=[issue.lower()],
                     associated_symptoms=assoc_list,
                     reported_duration=duration_m.group(1) if duration_m else None,
                     reported_severity=severity_m.group(1) if severity_m else None,
@@ -1104,17 +1236,22 @@ class ScriptedChatModel:
                     asks_for_diagnosis=asks_diag,
                     next_workflow_action="route_primary_care",
                 )
+            if issue == "Fever" and not duration_m:
+                f_qs = ["How long have you had this fever?"]
+            elif issue == "Headache":
+                f_qs = ["When did the headaches start, and have you experienced any changes in your vision?"]
+            else:
+                f_qs = [f"How severe is the {issue.lower()} right now, and are you having any other associated symptoms?"]
             return ClinicalAssessment(
                 intent_category="insufficient_information",
-                primary_complaint=latest,
+                primary_complaint=issue,
+                active_symptoms=[issue.lower()],
                 associated_symptoms=assoc_list,
                 reported_duration=duration_m.group(1) if duration_m else None,
                 primary_care_issue=issue,
                 primary_care_appropriate=True,
                 additional_information_required=True,
-                follow_up_questions=["When did the headaches start, and have you experienced any changes in your vision?"]
-                if issue == "Headache"
-                else [f"How severe is the {issue.lower()} right now, and are you having any other associated symptoms?"],
+                follow_up_questions=f_qs,
                 classification_confidence=0.65,
                 complaint_changed=complaint_changed,
                 asks_for_diagnosis=asks_diag,
