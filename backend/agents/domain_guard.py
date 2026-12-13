@@ -130,6 +130,15 @@ _GENERAL_KNOWLEDGE_PATTERNS: tuple[re.Pattern[str], ...] = (
     ),
 )
 
+_HOSPITAL_OPS_RE = re.compile(
+    r"\b("
+    r"visiting\s+hours|opening\s+hours|hospital\s+hours|timings|departments?|services\s+available|what\s+services|"
+    r"hospital\s+location|where\s+is\s+(?:the\s+|your\s+)?hospital|address|parking|billing|insurance|"
+    r"care\s+desk|helpline|contact\s+number|phone\s+number|APT-[A-Z0-9-]{6,24}"
+    r")\b",
+    re.I,
+)
+
 # Positive healthcare / hospital / appointment / symptom signals
 _HEALTHCARE_ALLOW_RE = re.compile(
     r"\b("
@@ -302,6 +311,17 @@ def validate_domain(
         )
 
     # 5. Clear human healthcare / appointment / hospital operational query
+    if _HOSPITAL_OPS_RE.search(cleaned) and not re.search(
+        r"\b(pain|ache|fever|cough|rash|bleeding|headache|migraine|dizzy|swelling|nausea|vomit|doctors?|physicians?|specialists?)\b",
+        cleaned,
+        re.I,
+    ):
+        return DomainValidationResult(
+            allowed=True,
+            category="HOSPITAL_OPERATIONS",
+            reason="Hospital operational / policy / appointment-ID query.",
+        )
+
     if _HEALTHCARE_ALLOW_RE.search(cleaned):
         category: DomainCategory = (
             "APPOINTMENT"

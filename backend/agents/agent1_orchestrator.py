@@ -141,22 +141,19 @@ _SYMPTOM_GROUPS: dict[str, tuple[str, ...]] = {
     "derm": ("rash", "itch", "eczema", "skin"),
 }
 
-_CLINICAL_ASSESSMENT_PROMPT = """You are Agent 1, the Clinical Triage & Care-Coordination Engine for Aegis Multi-Specialty Hospital.
-Evaluate the LATEST patient message in full context (workflow stage, profile, shown doctors, recent messages).
-
-Hospital Capabilities:
+_CLINICAL_ASSESSMENT_PROMPT = """Agent 1 — Clinical Triage & Care-Coordination Engine for Aegis Multi-Specialty Hospital.
+Evaluate the LATEST patient message in full context (stage, profile, shown doctors, history).
 - Specialist Departments: {supported_specialties}
 - Primary-Care Categories: {supported_issues}
 
 RULES:
-1. FACT SEPARATION: Put current symptoms into `active_symptoms`, explicitly denied ones into `denied_symptoms` (e.g. "no neck stiffness" -> `denied_symptoms=['neck stiffness']`), past resolved history into `historical_symptoms`, and hypotheticals into `hypothetical_symptoms`. List missing facts in `missing_information` — NEVER convert denied, historical, or missing items into `active_symptoms`.
-2. INTENT FIRST:
-   - `ASK_CLARIFICATION` / `REQUEST_DOCTOR_EXPLANATION` / `GENERAL_HOSPITAL_QUESTION`: direct questions ("What is wrong with GP?", "Why Neurology?", "Where is hospital located?") -> `next_workflow_action='answer_question'`, set `direct_question_to_answer`.
-   - `REQUEST_GENERAL_PHYSICIAN` / `CARE_PATHWAY_PREFERENCE`: explicit request for GP / normal / family doctor or general medicine -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`.
-   - Rejecting specialist without picking GP -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
-   - `UNRELATED_QUERY`: vet/animal, coding, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
-3. EMERGENCY & SAFETY: Set `emergency_escalation_required=True` ONLY for active red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, or headache+fever+neck stiffness/confusion). Uncomplicated headache+fever -> `ask_followup`. Qualitative severity (`mild`/`moderate`/`severe`) or `1-10` suffices; never re-ask `1-10`. Severe 9-10/10 or new vision changes -> `requires_urgent_safety_screening=True`. After SAFETY_ASSESSMENT, "no"/"none"/"nothing" -> `safety_warning_signs_cleared=True`, `conversational_intent='ANSWER_TO_FOLLOW_UP'`, keep specialty/pathway.
-4. SPECIALTIES: Migraines/visual -> `Neurology`; palpitations -> `Cardiology`; knee/joint/back pain -> `Orthopedics`; post-meal GI -> `Gastroenterology`; mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False`). Never diagnose."""
+1. FACTS: Put current symptoms in `active_symptoms`, negated ones in `denied_symptoms`, resolved history in `historical_symptoms`, hypotheticals in `hypothetical_symptoms`. Put unknown clinical facts in `missing_information`.
+2. INTENT & SCOPE:
+   - `ASK_CLARIFICATION` / `REQUEST_DOCTOR_EXPLANATION` / `GENERAL_HOSPITAL_QUESTION`: hospital hours, departments/services, address/phone, policies, `APT-...` queries, or GP/specialty explanations -> ALWAYS IN-SCOPE: `domain_in_scope=True`, `domain_category='HOSPITAL_OPERATIONS'`, `intent_category='hospital_info'`, `next_workflow_action='answer_question'`, set `direct_question_to_answer`.
+   - GP / normal / family doctor preference -> `patient_pathway_preference='general_physician'`, `next_workflow_action='route_primary_care'`. Rejecting specialist only -> `patient_pathway_preference='reject_specialist'`, `next_workflow_action='acknowledge_preference'`.
+   - `UNRELATED_QUERY`: vet/animal, coding, weather, politics, trivia -> `domain_in_scope=False`, `intent_category='out_of_scope'`.
+3. SAFETY: `emergency_escalation_required=True` ONLY for red flags (chest pain+dyspnea, stroke signs, fainting, severe bleeding, suicidal crisis, seizures, headache+fever+neck stiffness/confusion). Uncomplicated headache+fever -> `ask_followup`. Qualitative severity or `1-10` suffices; never re-ask `1-10`. Severe 9-10/10 or vision changes -> `requires_urgent_safety_screening=True`. After SAFETY_ASSESSMENT, "no"/"none"/"nothing" -> `safety_warning_signs_cleared=True`, `conversational_intent='ANSWER_TO_FOLLOW_UP'`.
+4. SPECIALTIES & FOLLOW-UP: If a bare non-emergency symptom lacks duration/onset/severity (e.g. "I have knee pain") without asking to show doctors, set `additional_information_required=True` and `next_workflow_action='ask_followup'` first. Else: migraine/vision -> `Neurology`; palpitations -> `Cardiology`; knee/joint/back -> `Orthopedics`; GI -> `Gastroenterology`; mild uncomplicated -> `primary_care`. Skin/rash -> `Dermatology`, ear/sinus -> `ENT`, eye -> `Ophthalmology` (`additional_information_required=False`). Never diagnose."""
 
 
 def _symptom_group(text: str) -> str | None:
@@ -694,28 +691,36 @@ async def agent1_orchestrator_node(
             "agent_route": "agent1_llm_failure_human_review",
         }
 
-    # 7. Secondary LLM Domain Restriction Check
+    # 7. Secondary LLM Domain Restriction Check (never let overly cautious LLM block unambiguous hospital ops)
     if (not assessment.domain_in_scope) or assessment.intent_category == "out_of_scope":
-        cat = assessment.domain_category
-        mapped_cat = cat if cat in {"VETERINARY", "PROGRAMMING_TECH", "ADVERSARIAL"} else "GENERAL_KNOWLEDGE"
-        return {
-            "domain_allowed": False,
-            "domain_category": mapped_cat,
-            "intent": "Out-of-scope",
-            "care_pathway": "domain_restrict",
-            "workflow_stage": "DOMAIN_RESTRICTED",
-            "response_type": "domain_restriction",
-            "mcp_server_used": "none",
-            "doctor_switch_requested": False,
-            "fallback_triggered": False,
-            "retrieved_doctors": [],
-            "guidance_steps": [],
-            "selected_doctor": None,
-            "final_response": build_out_of_scope_response(mapped_cat, user_input),
-            "next_route": "agent3_coordinator",
-            "agent_route": "agent1_domain_guard_llm",
-            **telemetry,
-        }
+        if domain_res.category == "HOSPITAL_OPERATIONS":
+            assessment.domain_in_scope = True
+            assessment.domain_category = "HOSPITAL_OPERATIONS"
+            assessment.intent_category = "hospital_info"
+            assessment.conversational_intent = "GENERAL_HOSPITAL_QUESTION"
+            assessment.next_workflow_action = "answer_question"
+            assessment.direct_question_to_answer = safe_user_input
+        else:
+            cat = assessment.domain_category
+            mapped_cat = cat if cat in {"VETERINARY", "PROGRAMMING_TECH", "ADVERSARIAL"} else "GENERAL_KNOWLEDGE"
+            return {
+                "domain_allowed": False,
+                "domain_category": mapped_cat,
+                "intent": "Out-of-scope",
+                "care_pathway": "domain_restrict",
+                "workflow_stage": "DOMAIN_RESTRICTED",
+                "response_type": "domain_restriction",
+                "mcp_server_used": "none",
+                "doctor_switch_requested": False,
+                "fallback_triggered": False,
+                "retrieved_doctors": [],
+                "guidance_steps": [],
+                "selected_doctor": None,
+                "final_response": build_out_of_scope_response(mapped_cat, user_input),
+                "next_route": "agent3_coordinator",
+                "agent_route": "agent1_domain_guard_llm",
+                **telemetry,
+            }
 
     # 8. Deterministic Clinical Safety Policy Engine Validation (prevents BOTH over-escalation & under-escalation)
     raw_llm_pref = assessment.patient_pathway_preference
