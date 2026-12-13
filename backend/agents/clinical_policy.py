@@ -79,7 +79,9 @@ _SELF_HARM_RE = re.compile(
     re.I,
 )
 _SEVERE_PAIN_RE = re.compile(
-    r"\b(?:9|10)\s*(?:/\s*10)?\b|\bworst\s+(?:pain|headache)\b|\bunbearable\b", re.I
+    r"(?<![/\d])(?:9|10)\s*(?:/\s*10)?\b(?!\s*(?:am|pm|days?|weeks?|months?|years?|minutes?|hours?))|"
+    r"\bworst\s+(?:pain|headache)\b|\bunbearable\b",
+    re.I,
 )
 
 

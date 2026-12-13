@@ -258,7 +258,11 @@ def _is_continuation(
     return (False, False)
 
 
-_SEVERE_RATING_RE = re.compile(r"\b(?:9|10)\s*(?:/\s*10)?\b|\bworst\s+(?:pain|headache)\b", re.I)
+_SEVERE_RATING_RE = re.compile(
+    r"(?<![/\d])(?:9|10)\s*(?:/\s*10)?\b(?!\s*(?:am|pm|days?|weeks?|months?|years?|minutes?|hours?))|"
+    r"\bworst\s+(?:pain|headache)\b",
+    re.I,
+)
 
 
 def _needs_urgent_safety_screening(

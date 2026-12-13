@@ -283,3 +283,15 @@ async def test_flexible_slot_preference_null_sentinel_and_prior_demographics(tes
     assert body["booking_confirmed"] is True
     assert tomorrow in body["reply"]
     assert "09:00" in body["reply"]
+
+
+def test_mild_fraction_severity_does_not_trigger_severe_pain_screening():
+    """Verify '3/10' or '10 am' never falsely triggers the 9-10/10 severe-pain gate."""
+    from backend.agents.clinical_policy import _SEVERE_PAIN_RE
+
+    assert _SEVERE_PAIN_RE.search("mild, 3/10, no other symptoms") is None
+    assert _SEVERE_PAIN_RE.search("2/10") is None
+    assert _SEVERE_PAIN_RE.search("10 am") is None
+    assert _SEVERE_PAIN_RE.search("9/10") is not None
+    assert _SEVERE_PAIN_RE.search("10/10") is not None
+    assert _SEVERE_PAIN_RE.search("10") is not None
